@@ -36,9 +36,9 @@ pub struct AccountConfig {
     pub sig_new_id: String,
     #[serde(default)]
     pub sig_reply_id: String,
-    #[serde(default)]
+    #[serde(default = "default_supabase_url")]
     pub supabase_url: String,
-    #[serde(default)]
+    #[serde(default = "default_supabase_anon_key")]
     pub supabase_anon_key: String,
     #[serde(default = "default_chat_domains")]
     pub chat_allowed_domains: String,
@@ -59,6 +59,10 @@ fn default_sync_limit() -> usize { 100 }
 fn default_true() -> bool { true }
 fn default_att_mode() -> String { "on_demand".to_string() }
 fn default_chat_domains() -> String { "putruele.com.ar".to_string() }
+fn default_supabase_url() -> String { "https://tztlgmwmllhjhhzengrp.supabase.co".to_string() }
+fn default_supabase_anon_key() -> String {
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR6dGxnbXdtbGxoamhoemVuZ3JwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYwNDM0NDUsImV4cCI6MjExMTYxOTQ0NX0.EVjPHEHVVAIypxZagN3SzXTbF1V5s5H78jB60682lHI".to_string()
+}
 
 impl Default for AccountConfig {
     fn default() -> Self {
@@ -87,8 +91,8 @@ impl Default for AccountConfig {
             signatures: Vec::new(),
             sig_new_id: String::new(),
             sig_reply_id: String::new(),
-            supabase_url: String::new(),
-            supabase_anon_key: String::new(),
+            supabase_url: default_supabase_url(),
+            supabase_anon_key: default_supabase_anon_key(),
             chat_allowed_domains: "putruele.com.ar".to_string(),
             chat_allowed_emails: String::new(),
         }

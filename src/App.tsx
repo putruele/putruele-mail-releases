@@ -33,6 +33,7 @@ import {
   openAttachmentWithOs,
   openGoogleChatWindow,
   openPathInOs,
+  prefetchAttachmentIfNeeded,
   renameGmailLabel,
   saveAttachmentToDownloads,
   saveConfig,
@@ -600,6 +601,9 @@ export default function App() {
   // Modals & Drawers
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<"gmail" | "smtp" | "sync" | "signatures" | "chat">("gmail");
+  const [settingsUnlocked, setSettingsUnlocked] = useState(false);
+  const [settingsPinInput, setSettingsPinInput] = useState("");
+  const [settingsPinError, setSettingsPinError] = useState("");
   const [appTab, setAppTab] = useState<"mail" | "chat">("mail");
   const [chatUnreadCount, setChatUnreadCount] = useState(0);
   const [contactGroups, setContactGroups] = useState<ContactGroupInfo[]>([]);
@@ -1070,51 +1074,39 @@ export default function App() {
   async function handleBulkAction(action: "archive" | "delete" | "read" | "unread") {
     if (selectedUids.length === 0) return;
     const targets = emails.filter((m) => selectedUids.includes(m.uid));
+    const selectedSet = new Set(selectedUids);
     const folder = currentLabel || currentFolder;
-    const verb =
-      action === "delete"
-        ? "Eliminando"
-        : action === "archive"
-        ? "Archivando"
-        : action === "unread"
-        ? "Marcando como no leídos"
-        : "Marcando como leídos";
-    busyActionRef.current = true;
+    const uids = targets.map((m) => m.uid).filter((u) => u > 0);
     lastActivityRef.current = Date.now();
-    setBusyOverlay({ title: `${verb} ${targets.length} correos...`, detail: "Procesando en lote con prioridad...", pct: 35 });
-    setProgressTask({ label: `${verb} ${targets.length} correos...`, pct: 35 });
-    try {
-      const uids = targets.map((m) => m.uid).filter((u) => u > 0);
-      if (action === "archive") {
-        if (isTauri() && uids.length > 0) {
-          await archiveEmailsBatch(folder, uids);
-        }
-        setEmails((prev) => prev.filter((m) => !selectedUids.includes(m.uid)));
-        notify(`✓ ${targets.length} correos archivados`);
-      } else if (action === "delete") {
-        if (isTauri() && uids.length > 0) {
-          await deleteEmailsBatch(folder, uids);
-        }
-        setEmails((prev) => prev.filter((m) => !selectedUids.includes(m.uid)));
-        notify(folder === "trash" ? `✓ ${targets.length} correos eliminados` : `✓ ${targets.length} correos movidos a Papelera`);
-      } else if (action === "read" || action === "unread") {
-        const markUnread = action === "unread";
-        if (isTauri() && uids.length > 0) {
-          await setUnreadBatch(folder, uids, markUnread);
-        }
-        setEmails((prev) =>
-          prev.map((m) => (selectedUids.includes(m.uid) ? { ...m, unread: markUnread } : m))
-        );
-        notify(`✓ Marcados como ${markUnread ? "no leídos" : "leídos"}`);
+    setSelectedUids([]);
+
+    if (action === "archive") {
+      setEmails((prev) => prev.filter((m) => !selectedSet.has(m.uid)));
+      notify(`✓ ${targets.length} correos archivados`);
+      if (isTauri() && uids.length > 0) {
+        archiveEmailsBatch(folder, uids)
+          .then(() => getUnreadCounts().then(setUnreadCounts).catch(() => {}))
+          .catch((e: any) => notify(`Error archivando en servidor: ${e}`));
       }
-      setSelectedUids([]);
-      if (isTauri()) getUnreadCounts().then(setUnreadCounts).catch(() => {});
-    } catch (e: any) {
-      notify(`Error en acción masiva: ${e}`);
-    } finally {
-      busyActionRef.current = false;
-      setBusyOverlay(null);
-      if (!syncingRef.current) setProgressTask(null);
+    } else if (action === "delete") {
+      setEmails((prev) => prev.filter((m) => !selectedSet.has(m.uid)));
+      notify(folder === "trash" ? `✓ ${targets.length} correos eliminados` : `✓ ${targets.length} correos movidos a Papelera`);
+      if (isTauri() && uids.length > 0) {
+        deleteEmailsBatch(folder, uids)
+          .then(() => getUnreadCounts().then(setUnreadCounts).catch(() => {}))
+          .catch((e: any) => notify(`Error eliminando en servidor: ${e}`));
+      }
+    } else if (action === "read" || action === "unread") {
+      const markUnread = action === "unread";
+      setEmails((prev) =>
+        prev.map((m) => (selectedSet.has(m.uid) ? { ...m, unread: markUnread } : m))
+      );
+      notify(`✓ Marcados como ${markUnread ? "no leídos" : "leídos"}`);
+      if (isTauri() && uids.length > 0) {
+        setUnreadBatch(folder, uids, markUnread)
+          .then(() => getUnreadCounts().then(setUnreadCounts).catch(() => {}))
+          .catch((e: any) => notify(`Error actualizando estado en servidor: ${e}`));
+      }
     }
   }
 
@@ -1159,6 +1151,7 @@ export default function App() {
   const lastActivityRef = useRef(Date.now());
   const lastInboxCheckRef = useRef(Date.now());
   const bgFolderIdxRef = useRef(0);
+  const prefetchedAttsRef = useRef<Set<string>>(new Set());
   const bgBusyRef = useRef(false);
 
   useEffect(() => {
@@ -1269,6 +1262,30 @@ export default function App() {
           return;
         }
 
+        // Pre-cachear adjuntos del último mes (30 días) en 2do plano para apertura instantánea
+        if (!preferLabelTurn) {
+          const attCutoff = Math.floor(Date.now() / 1000) - 30 * 86400;
+          let targetAtt: { uid: number; filename: string } | null = null;
+          for (const m of emailsRef.current) {
+            if (m.timestamp < attCutoff || !m.attachments || m.attachments.length === 0) continue;
+            for (const a of m.attachments) {
+              if (a.is_dangerous || a.size_bytes > 15 * 1024 * 1024) continue;
+              const k = `${activeFolder}:${m.uid}:${a.filename}`;
+              if (!prefetchedAttsRef.current.has(k)) {
+                targetAtt = { uid: m.uid, filename: a.filename };
+                prefetchedAttsRef.current.add(k);
+                break;
+              }
+            }
+            if (targetAtt) break;
+          }
+          if (targetAtt) {
+            setBgStatus(`📎 2do plano: precargando "${targetAtt.filename.slice(0, 26)}"`);
+            await prefetchAttachmentIfNeeded(activeFolder, targetAtt.uid, targetAtt.filename).catch(() => {});
+            return;
+          }
+        }
+
         if (queue.length > 0) {
           const idx = Math.floor((bgFolderIdxRef.current - 1) / (nextUncached ? 2 : 1)) % queue.length;
           const target = queue[idx];
@@ -1343,11 +1360,20 @@ export default function App() {
     setSyncing(true);
     setProgressTask({ label: `Sincronizando ${targetFolder}...`, pct: 35 });
     try {
-      if (targetFolder === "sent" && cachedList.length > 0 && !overrideLimit) {
+      if (cachedList.length > 0 && !overrideLimit) {
         const maxUid = cachedList.reduce((mx, m) => (m.uid > mx ? m.uid : mx), 0);
         const recentUids = cachedList.slice(0, 60).map((m) => m.uid);
-        const res = await checkFolderIncremental("sent", maxUid, recentUids);
+        const res = await checkFolderIncremental(targetFolder, maxUid, recentUids);
         if (syncSeqRef.current !== seq) return;
+        if (targetFolder === "inbox" && res.new_emails.length > 0) {
+          const freshUnread = res.new_emails.filter(
+            (m) => m.unread && !knownInboxUidsRef.current.has(m.uid)
+          );
+          if (freshUnread.length > 0) {
+            notifyNewEmails(freshUnread);
+          }
+          res.new_emails.forEach((m) => knownInboxUidsRef.current.add(m.uid));
+        }
         const flagMap = new Map(res.updated_flags.map((f) => [f.uid, f]));
         const removedSet = new Set(res.removed_uids);
         setEmails((prev) => {
@@ -1360,7 +1386,7 @@ export default function App() {
             });
           return [...brandNew, ...updated];
         });
-        setProgressTask({ label: `Enviados al día (${res.new_emails.length} nuevos)`, pct: 100 });
+        setProgressTask({ label: `Al día (${res.new_emails.length} nuevos)`, pct: 100 });
         return;
       }
       const items = await syncFolder(targetFolder, overrideLimit ?? config.sync_limit ?? 100);
@@ -4214,17 +4240,70 @@ export default function App() {
           <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-5 space-y-4 text-xs">
             <div className="flex justify-between items-center border-b border-[var(--border)] pb-2">
               <h2 className="text-sm font-semibold">Configuración Híbrida (Gmail IMAP + Allytech SMTP)</h2>
-              <button onClick={() => setShowSettings(false)}>✕</button>
+              <button
+                onClick={() => {
+                  setShowSettings(false);
+                  setSettingsUnlocked(false);
+                  setSettingsPinInput("");
+                  setSettingsPinError("");
+                }}
+              >
+                ✕
+              </button>
             </div>
             <div className="flex flex-wrap gap-4 border-b border-[var(--border)]">
-              <button onClick={() => setSettingsTab("gmail")} className={`pb-2 ${settingsTab === "gmail" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>1. Cuenta IMAP (Gmail / Otros)</button>
-              <button onClick={() => setSettingsTab("smtp")} className={`pb-2 ${settingsTab === "smtp" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>2. Salida SMTP (Allytech)</button>
-              <button onClick={() => setSettingsTab("sync")} className={`pb-2 ${settingsTab === "sync" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>3. Sincronización IMAP</button>
+              <button onClick={() => setSettingsTab("gmail")} className={`pb-2 ${settingsTab === "gmail" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>🔒 1. Cuenta IMAP (Gmail / Otros)</button>
+              <button onClick={() => setSettingsTab("smtp")} className={`pb-2 ${settingsTab === "smtp" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>🔒 2. Salida SMTP (Allytech)</button>
+              <button onClick={() => setSettingsTab("sync")} className={`pb-2 ${settingsTab === "sync" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>🔒 3. Sincronización IMAP</button>
               <button onClick={() => setSettingsTab("signatures")} className={`pb-2 ${settingsTab === "signatures" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>4. ✍️ Firmas Pro</button>
-              <button onClick={() => setSettingsTab("chat")} className={`pb-2 ${settingsTab === "chat" ? "border-b-2 border-emerald-500 text-emerald-400 font-semibold" : ""}`}>5. 💬 Putruele Chat</button>
+              <button onClick={() => setSettingsTab("chat")} className={`pb-2 ${settingsTab === "chat" ? "border-b-2 border-emerald-500 text-emerald-400 font-semibold" : ""}`}>🔒 5. 💬 Putruele Chat</button>
             </div>
 
-            {settingsTab === "gmail" && (() => {
+            {settingsTab !== "signatures" && !settingsUnlocked && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (settingsPinInput.trim() === "5201") {
+                    setSettingsUnlocked(true);
+                    setSettingsPinInput("");
+                    setSettingsPinError("");
+                  } else {
+                    setSettingsPinError("Clave incorrecta. Intentá nuevamente.");
+                  }
+                }}
+                className="py-8 px-4 flex flex-col items-center justify-center text-center space-y-3 bg-[var(--background)] rounded-xl border border-[var(--border)]"
+              >
+                <div className="text-3xl">🔐</div>
+                <div className="text-sm font-bold">Configuración de Cuenta Protegida</div>
+                <div className="text-xs text-[var(--muted-foreground)] max-w-sm">
+                  Ingresá la clave de administrador para ver o modificar las direcciones de correo, contraseñas y servidores.
+                </div>
+                <div className="flex items-center gap-2 pt-1">
+                  <input
+                    type="password"
+                    autoFocus
+                    value={settingsPinInput}
+                    onChange={(e) => {
+                      setSettingsPinInput(e.target.value);
+                      setSettingsPinError("");
+                    }}
+                    placeholder="Clave..."
+                    className="px-3 py-2 rounded-lg bg-[var(--card)] border border-[var(--border)] text-center tracking-widest focus:border-[var(--primary)] focus:outline-none w-36"
+                  />
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold cursor-pointer"
+                  >
+                    Desbloquear
+                  </button>
+                </div>
+                {settingsPinError && (
+                  <div className="text-xs text-red-400 font-medium">{settingsPinError}</div>
+                )}
+              </form>
+            )}
+
+            {settingsUnlocked && settingsTab === "gmail" && (() => {
               const hostVal = config.imap_host === undefined ? "imap.gmail.com" : config.imap_host;
               const isGmail = hostVal.toLowerCase().includes("gmail.com");
               return (
@@ -4404,7 +4483,7 @@ export default function App() {
               );
             })()}
 
-            {settingsTab === "smtp" && (
+            {settingsUnlocked && settingsTab === "smtp" && (
               <div className="space-y-3">
                 <div className="space-y-1">
                   <div className="text-[var(--muted-foreground)] font-medium">Nombre y Apellido (cómo aparecerán tus correos al enviar):</div>
@@ -4465,7 +4544,7 @@ export default function App() {
               </div>
             )}
 
-            {settingsTab === "sync" && (
+            {settingsUnlocked && settingsTab === "sync" && (
               <div className="space-y-3">
                 <div className="grid grid-cols-2 gap-3">
                   <div>
@@ -4594,7 +4673,7 @@ export default function App() {
               />
             )}
 
-            {settingsTab === "chat" && (
+            {settingsUnlocked && settingsTab === "chat" && (
               <div className="space-y-4">
                 <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-1.5">
                   <div className="font-bold text-emerald-400">💬 Putruele Chat (Estilo WhatsApp con Supabase)</div>
@@ -4668,6 +4747,9 @@ export default function App() {
                 onClick={async () => {
                   if (isTauri()) await saveConfig(config);
                   setShowSettings(false);
+                  setSettingsUnlocked(false);
+                  setSettingsPinInput("");
+                  setSettingsPinError("");
                   notify("✓ Configuración guardada. Aplicando cambios...");
                   if (isTauri() && config.gmail_email) {
                     handleSync(currentLabel || currentFolder, config.sync_limit ?? 100);

@@ -220,5 +220,14 @@ export async function openGoogleChatWindow(): Promise<void> {
   return invoke("open_google_chat_window");
 }
 
+export async function prefetchAttachmentIfNeeded(
+  folder: string,
+  uid: number,
+  filename: string
+): Promise<boolean> {
+  return invoke("prefetch_attachment_if_needed", { folder, uid, filename });
+}
+
+
 
 

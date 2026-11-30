@@ -283,3 +283,46 @@ pub fn delete_contact_group(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn attachment_cache_path(folder: &str, uid: u32, filename: &str) -> PathBuf {
+    let mut dir = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+    dir.push("PutrueleMail");
+    dir.push("attachments_cache");
+    let _ = std::fs::create_dir_all(&dir);
+    let safe_folder: String = folder
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let safe_name: String = filename
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    dir.push(format!("{safe_folder}_{uid}_{safe_name}.json"));
+    dir
+}
+
+pub fn is_attachment_cached(folder: &str, uid: u32, filename: &str) -> bool {
+    attachment_cache_path(folder, uid, filename).exists()
+}
+
+pub fn load_cached_attachment(
+    folder: &str,
+    uid: u32,
+    filename: &str,
+) -> Option<crate::models::AttachmentData> {
+    let path = attachment_cache_path(folder, uid, filename);
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn save_cached_attachment(
+    folder: &str,
+    uid: u32,
+    data: &crate::models::AttachmentData,
+) {
+    let path = attachment_cache_path(folder, uid, &data.filename);
+    if let Ok(json) = serde_json::to_string(data) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+

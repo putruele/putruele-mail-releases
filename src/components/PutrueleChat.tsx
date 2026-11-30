@@ -44,7 +44,15 @@ DROP POLICY IF EXISTS "allow_all_channels" ON chat_channels;
 CREATE POLICY "allow_all_channels" ON chat_channels FOR ALL USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "allow_all_messages" ON chat_messages;
-CREATE POLICY "allow_all_messages" ON chat_messages FOR ALL USING (true) WITH CHECK (true);`;
+CREATE POLICY "allow_all_messages" ON chat_messages FOR ALL USING (true) WITH CHECK (true);
+
+GRANT ALL ON TABLE public.chat_users TO anon, authenticated;
+GRANT ALL ON TABLE public.chat_channels TO anon, authenticated;
+GRANT ALL ON TABLE public.chat_messages TO anon, authenticated;`;
+
+const DEFAULT_SUPABASE_URL = "https://tztlgmwmllhjhhzengrp.supabase.co";
+const DEFAULT_SUPABASE_ANON_KEY =
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR6dGxnbXdtbGxoamhoemVuZ3JwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYwNDM0NDUsImV4cCI6MjExMTYxOTQ0NX0.EVjPHEHVVAIypxZagN3SzXTbF1V5s5H78jB60682lHI";
 
 const CHAT_EMOJIS = ["😀", "😂", "👍", "🙏", "🔥", "🎉", "✅", "⚠️", "📦", "🚚", "🧾", "🍅", "🍇", "❤️", "👌", "🤝"];
 
@@ -86,8 +94,11 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
 }) => {
   const myEmail = (config.smtp_email || config.gmail_email || "").trim().toLowerCase();
   const myName = (config.smtp_display_name || myEmail.split("@")[0] || "Usuario").trim();
-  const supaUrl = (config.supabase_url || "").trim().replace(/\/+$/, "");
-  const supaKey = (config.supabase_anon_key || "").trim();
+  const supaUrl = (config.supabase_url || DEFAULT_SUPABASE_URL)
+    .trim()
+    .replace(/\/rest\/v1\/?$/i, "")
+    .replace(/\/+$/, "");
+  const supaKey = (config.supabase_anon_key || DEFAULT_SUPABASE_ANON_KEY).trim();
   const configured = Boolean(supaUrl && supaKey && myEmail);
 
   const [users, setUsers] = useState<ChatUser[]>([]);

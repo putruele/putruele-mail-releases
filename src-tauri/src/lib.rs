@@ -148,10 +148,40 @@ async fn fetch_attachment_data(
     uid: u32,
     filename: String,
 ) -> Result<AttachmentData, String> {
+    if let Some(cached) = db::load_cached_attachment(&folder, uid, &filename) {
+        return Ok(cached);
+    }
     tokio::task::spawn_blocking(move || {
         let _guard = AttachmentPriorityGuard::acquire();
         let cfg = db::load_config()?;
-        imap_client::fetch_attachment_data(&cfg, &folder, uid, &filename)
+        let data = imap_client::fetch_attachment_data(&cfg, &folder, uid, &filename)?;
+        db::save_cached_attachment(&folder, uid, &data);
+        Ok(data)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn prefetch_attachment_if_needed(
+    folder: String,
+    uid: u32,
+    filename: String,
+) -> Result<bool, String> {
+    if db::is_attachment_cached(&folder, uid, &filename) {
+        return Ok(false);
+    }
+    if ATTACHMENT_PRIORITY.load(std::sync::atomic::Ordering::SeqCst) {
+        return Ok(false);
+    }
+    tokio::task::spawn_blocking(move || {
+        if ATTACHMENT_PRIORITY.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(false);
+        }
+        let cfg = db::load_config()?;
+        let data = imap_client::fetch_attachment_data(&cfg, &folder, uid, &filename)?;
+        db::save_cached_attachment(&folder, uid, &data);
+        Ok(true)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -477,7 +507,7 @@ fn delete_contact_group(id: String) -> Result<Vec<models::ContactGroupInfo>, Str
 }
 
 #[tauri::command]
-fn open_google_chat_window(app: tauri::AppHandle) -> Result<(), String> {
+async fn open_google_chat_window(app: tauri::AppHandle) -> Result<(), String> {
     use tauri::Manager;
     if let Some(win) = app.get_webview_window("google_chat") {
         let _ = win.unminimize();
@@ -542,6 +572,7 @@ pub fn run() {
             check_folder_incremental,
             fetch_email_detail,
             fetch_attachment_data,
+            prefetch_attachment_if_needed,
             save_attachment_to_downloads,
             open_attachment_with_os,
             open_path_in_os,
