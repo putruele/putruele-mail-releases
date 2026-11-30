@@ -30,6 +30,27 @@ pub struct AccountConfig {
     pub attachment_mode: String,
     #[serde(default)]
     pub synced_labels: Vec<String>,
+    #[serde(default)]
+    pub signatures: Vec<SignatureItem>,
+    #[serde(default)]
+    pub sig_new_id: String,
+    #[serde(default)]
+    pub sig_reply_id: String,
+    #[serde(default)]
+    pub supabase_url: String,
+    #[serde(default)]
+    pub supabase_anon_key: String,
+    #[serde(default = "default_chat_domains")]
+    pub chat_allowed_domains: String,
+    #[serde(default)]
+    pub chat_allowed_emails: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SignatureItem {
+    pub id: String,
+    pub name: String,
+    pub html: String,
 }
 
 fn default_imap_host() -> String { "imap.gmail.com".to_string() }
@@ -37,6 +58,7 @@ fn default_imap_port() -> u16 { 993 }
 fn default_sync_limit() -> usize { 100 }
 fn default_true() -> bool { true }
 fn default_att_mode() -> String { "on_demand".to_string() }
+fn default_chat_domains() -> String { "putruele.com.ar".to_string() }
 
 impl Default for AccountConfig {
     fn default() -> Self {
@@ -62,6 +84,13 @@ impl Default for AccountConfig {
             background_sync: true,
             attachment_mode: "on_demand".to_string(),
             synced_labels: Vec::new(),
+            signatures: Vec::new(),
+            sig_new_id: String::new(),
+            sig_reply_id: String::new(),
+            supabase_url: String::new(),
+            supabase_anon_key: String::new(),
+            chat_allowed_domains: "putruele.com.ar".to_string(),
+            chat_allowed_emails: String::new(),
         }
     }
 }
@@ -119,6 +148,15 @@ pub struct ContactInfo {
     pub name: String,
     pub email: String,
     pub role: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContactGroupInfo {
+    pub id: String,
+    pub name: String,
+    pub emails: Vec<String>,
+    #[serde(default)]
+    pub source: String, // "google" | "local"
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,4 +1,4 @@
-use crate::models::{AccountConfig, ContactInfo, EmailRecord, LabelInfo};
+use crate::models::{AccountConfig, ContactGroupInfo, ContactInfo, EmailRecord, LabelInfo};
 use rusqlite::{params, Connection};
 use std::path::PathBuf;
 
@@ -35,6 +35,12 @@ pub fn init_db() -> Result<Connection, String> {
             email TEXT PRIMARY KEY,
             name TEXT NOT NULL,
             role TEXT NOT NULL DEFAULT 'Local'
+        );
+        CREATE TABLE IF NOT EXISTS contact_groups (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            emails_json TEXT NOT NULL DEFAULT '[]',
+            source TEXT NOT NULL DEFAULT 'local'
         );
         ",
     )
@@ -213,3 +219,67 @@ pub fn get_unread_counts() -> Result<std::collections::HashMap<String, usize>, S
     }
     Ok(counts)
 }
+
+pub fn load_contact_groups() -> Result<Vec<ContactGroupInfo>, String> {
+    let conn = init_db()?;
+    let mut stmt = conn
+        .prepare("SELECT id, name, emails_json, source FROM contact_groups ORDER BY name ASC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| {
+            let emails_json: String = row.get(2)?;
+            let emails: Vec<String> = serde_json::from_str(&emails_json).unwrap_or_default();
+            Ok(ContactGroupInfo {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                emails,
+                source: row.get(3)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows {
+        if let Ok(g) = r {
+            out.push(g);
+        }
+    }
+    Ok(out)
+}
+
+pub fn save_contact_group(group: &ContactGroupInfo) -> Result<(), String> {
+    let conn = init_db()?;
+    let emails_json = serde_json::to_string(&group.emails).map_err(|e| e.to_string())?;
+    let src = if group.source.is_empty() { "local" } else { &group.source };
+    conn.execute(
+        "INSERT INTO contact_groups (id, name, emails_json, source) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, emails_json = excluded.emails_json, source = excluded.source",
+        params![group.id, group.name, emails_json, src],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn save_contact_groups_bulk(groups: &[ContactGroupInfo]) -> Result<(), String> {
+    let mut conn = init_db()?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for group in groups {
+        let emails_json = serde_json::to_string(&group.emails).map_err(|e| e.to_string())?;
+        let src = if group.source.is_empty() { "local" } else { &group.source };
+        tx.execute(
+            "INSERT INTO contact_groups (id, name, emails_json, source) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, emails_json = excluded.emails_json, source = excluded.source",
+            params![group.id, group.name, emails_json, src],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn delete_contact_group(id: &str) -> Result<(), String> {
+    let conn = init_db()?;
+    conn.execute("DELETE FROM contact_groups WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+

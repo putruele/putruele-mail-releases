@@ -107,37 +107,113 @@ pub async fn refresh_access_token(cfg: &mut AccountConfig) -> Result<bool, Strin
     }
 }
 
-pub async fn fetch_google_contacts(access_token: &str) -> Result<Vec<ContactInfo>, String> {
+pub async fn fetch_google_contacts_and_groups(
+    access_token: &str,
+) -> Result<(Vec<ContactInfo>, Vec<crate::models::ContactGroupInfo>), String> {
     if access_token.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let client = Client::new();
-    let resp: Value = client
-        .get("https://people.googleapis.com/v1/people/me/connections?personFields=names,emailAddresses&pageSize=100")
+
+    // 1) Fetch user-created contact groups (labels like "hortalizas")
+    let mut group_names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut group_members: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    if let Ok(gresp) = client
+        .get("https://people.googleapis.com/v1/contactGroups?groupFields=name,groupType&pageSize=200")
         .bearer_auth(access_token)
         .send()
         .await
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let mut out = Vec::new();
-    if let Some(conns) = resp["connections"].as_array() {
-        for c in conns {
-            let email = c["emailAddresses"][0]["value"].as_str().unwrap_or("");
-            if email.is_empty() {
-                continue;
+    {
+        if let Ok(gval) = gresp.json::<Value>().await {
+            if let Some(arr) = gval["contactGroups"].as_array() {
+                for g in arr {
+                    let gtype = g["groupType"].as_str().unwrap_or("");
+                    let res = g["resourceName"].as_str().unwrap_or("");
+                    let name = g["name"].as_str().unwrap_or("");
+                    if gtype == "USER_CONTACT_GROUP" && !res.is_empty() && !name.is_empty() {
+                        group_names.insert(res.to_string(), name.to_string());
+                        group_members.entry(res.to_string()).or_default();
+                    }
+                }
             }
-            let name = c["names"][0]["displayName"].as_str().unwrap_or(email);
-            out.push(ContactInfo {
-                name: name.to_string(),
-                email: email.to_string(),
-                role: "Google".to_string(),
-            });
         }
     }
-    Ok(out)
+
+    // 2) Fetch contacts with memberships (paginated up to 2000)
+    let mut out = Vec::new();
+    let mut page_token: Option<String> = None;
+    for _ in 0..3 {
+        let mut url = "https://people.googleapis.com/v1/people/me/connections?personFields=names,emailAddresses,memberships&pageSize=1000".to_string();
+        if let Some(ref pt) = page_token {
+            url.push_str("&pageToken=");
+            url.push_str(pt);
+        }
+        let resp: Value = client
+            .get(&url)
+            .bearer_auth(access_token)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+            .json()
+            .await
+            .map_err(|e| e.to_string())?;
+
+        if let Some(conns) = resp["connections"].as_array() {
+            for c in conns {
+                let email = c["emailAddresses"][0]["value"].as_str().unwrap_or("").trim().to_lowercase();
+                if email.is_empty() {
+                    continue;
+                }
+                let name = c["names"][0]["displayName"].as_str().unwrap_or(&email);
+                let mut member_labels = Vec::new();
+                if let Some(mems) = c["memberships"].as_array() {
+                    for m in mems {
+                        if let Some(res) = m["contactGroupMembership"]["contactGroupResourceName"].as_str() {
+                            if let Some(gname) = group_names.get(res) {
+                                member_labels.push(gname.clone());
+                                let list = group_members.entry(res.to_string()).or_default();
+                                if !list.contains(&email) {
+                                    list.push(email.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                let role = if member_labels.is_empty() {
+                    "Google".to_string()
+                } else {
+                    member_labels.join(", ")
+                };
+                out.push(ContactInfo {
+                    name: name.to_string(),
+                    email,
+                    role,
+                });
+            }
+        }
+        match resp["nextPageToken"].as_str() {
+            Some(tok) if !tok.is_empty() => page_token = Some(tok.to_string()),
+            _ => break,
+        }
+    }
+
+    let mut groups_out = Vec::new();
+    for (res, gname) in group_names {
+        let emails = group_members.remove(&res).unwrap_or_default();
+        groups_out.push(crate::models::ContactGroupInfo {
+            id: format!("google:{res}"),
+            name: gname,
+            emails,
+            source: "google".to_string(),
+        });
+    }
+    groups_out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok((out, groups_out))
+}
+
+pub async fn fetch_google_contacts(access_token: &str) -> Result<Vec<ContactInfo>, String> {
+    let (contacts, _) = fetch_google_contacts_and_groups(access_token).await?;
+    Ok(contacts)
 }
 
 pub async fn fetch_google_calendar(access_token: &str) -> Result<Vec<CalendarEventInfo>, String> {

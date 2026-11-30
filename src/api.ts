@@ -200,4 +200,25 @@ export async function sendNativeNotification(title: string, body: string): Promi
   return invoke("send_native_notification", { title, body });
 }
 
+export async function loadContactGroups(): Promise<import("./types").ContactGroupInfo[]> {
+  return invoke("load_contact_groups");
+}
+
+export async function saveContactGroup(
+  group: import("./types").ContactGroupInfo
+): Promise<import("./types").ContactGroupInfo[]> {
+  return invoke("save_contact_group", { group });
+}
+
+export async function deleteContactGroup(
+  id: string
+): Promise<import("./types").ContactGroupInfo[]> {
+  return invoke("delete_contact_group", { id });
+}
+
+export async function openGoogleChatWindow(): Promise<void> {
+  return invoke("open_google_chat_window");
+}
+
+
 

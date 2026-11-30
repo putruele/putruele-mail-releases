@@ -447,13 +447,54 @@ async fn get_google_contacts() -> Result<Vec<ContactInfo>, String> {
     if !cfg.oauth_access_token.is_empty() {
         let _ = oauth::refresh_access_token(&mut cfg).await;
         let _ = db::save_config(&cfg);
-        if let Ok(remote) = oauth::fetch_google_contacts(&cfg.oauth_access_token).await {
+        if let Ok((remote, groups)) = oauth::fetch_google_contacts_and_groups(&cfg.oauth_access_token).await {
             if !remote.is_empty() {
                 let _ = db::save_contacts_cache(&remote);
+            }
+            if !groups.is_empty() {
+                let _ = db::save_contact_groups_bulk(&groups);
             }
         }
     }
     db::load_contacts_cache()
+}
+
+#[tauri::command]
+fn load_contact_groups() -> Result<Vec<models::ContactGroupInfo>, String> {
+    db::load_contact_groups()
+}
+
+#[tauri::command]
+fn save_contact_group(group: models::ContactGroupInfo) -> Result<Vec<models::ContactGroupInfo>, String> {
+    db::save_contact_group(&group)?;
+    db::load_contact_groups()
+}
+
+#[tauri::command]
+fn delete_contact_group(id: String) -> Result<Vec<models::ContactGroupInfo>, String> {
+    db::delete_contact_group(&id)?;
+    db::load_contact_groups()
+}
+
+#[tauri::command]
+fn open_google_chat_window(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    if let Some(win) = app.get_webview_window("google_chat") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+    let url: tauri::Url = "https://chat.google.com"
+        .parse()
+        .map_err(|e| format!("{e}"))?;
+    tauri::WebviewWindowBuilder::new(&app, "google_chat", tauri::WebviewUrl::External(url))
+        .title("Google Chat — Putruele Mail")
+        .inner_size(1100.0, 760.0)
+        .center()
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -524,6 +565,10 @@ pub fn run() {
             import_contacts_backup,
             import_contacts_from_sent,
             get_google_contacts,
+            load_contact_groups,
+            save_contact_group,
+            delete_contact_group,
+            open_google_chat_window,
             get_google_calendar,
             get_google_tasks,
             get_user_avatar

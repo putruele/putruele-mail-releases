@@ -10,6 +10,7 @@ import {
   checkFolderIncremental,
   checkNewInboxEmails,
   createGmailLabel,
+  deleteContactGroup,
   deleteEmail,
   deleteEmailsBatch,
   deleteGmailLabel,
@@ -26,13 +27,16 @@ import {
   importContactsFromSent,
   isTauri,
   loadCachedFolder,
+  loadContactGroups,
   loadLocalContacts,
   moveEmailToLabel,
   openAttachmentWithOs,
+  openGoogleChatWindow,
   openPathInOs,
   renameGmailLabel,
   saveAttachmentToDownloads,
   saveConfig,
+  saveContactGroup,
   sendEmail,
   sendNativeNotification,
   setStarred,
@@ -47,11 +51,14 @@ import type {
   AccountConfig,
   AttachmentData,
   CalendarEventInfo,
+  ContactGroupInfo,
   ContactInfo,
   EmailRecord,
   LabelInfo,
   TaskItemInfo,
 } from "./types";
+import { PutrueleChat, SUPABASE_CHAT_SQL } from "./components/PutrueleChat";
+import { SignatureSettings } from "./components/SignatureSettings";
 
 const COLOR_THEMES: Record<string, Record<string, string>> = {
   "gmail-dark": {
@@ -592,7 +599,11 @@ export default function App() {
 
   // Modals & Drawers
   const [showSettings, setShowSettings] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<"gmail" | "smtp" | "sync">("gmail");
+  const [settingsTab, setSettingsTab] = useState<"gmail" | "smtp" | "sync" | "signatures" | "chat">("gmail");
+  const [appTab, setAppTab] = useState<"mail" | "chat">("mail");
+  const [chatUnreadCount, setChatUnreadCount] = useState(0);
+  const [contactGroups, setContactGroups] = useState<ContactGroupInfo[]>([]);
+  const [editingGroup, setEditingGroup] = useState<ContactGroupInfo | null>(null);
   const [smtpTestMsg, setSmtpTestMsg] = useState("");
   const [imapTestMsg, setImapTestMsg] = useState("");
   const [syncing, setSyncing] = useState(false);
@@ -742,6 +753,27 @@ export default function App() {
       .replace(/\n/g, "<br>");
   }
 
+  function getSignatureHtmlById(sigId?: string): string {
+    if (!sigId) return "";
+    const sig = (config.signatures || []).find((s) => s.id === sigId);
+    if (!sig || !sig.html) return "";
+    return `<div data-pm-sig="1" style="margin-top:16px;">${sig.html}</div>`;
+  }
+
+  function swapComposeSignature(sigId: string) {
+    const editor = composeEditorRef.current;
+    const baseHtml = editor ? editor.innerHTML : composeBodyHtml;
+    const doc = new DOMParser().parseFromString(baseHtml || "", "text/html");
+    doc.querySelectorAll('[data-pm-sig="1"]').forEach((el) => el.remove());
+    const sigHtml = getSignatureHtmlById(sigId);
+    const nextHtml = `${doc.body.innerHTML}${sigHtml ? `<br>${sigHtml}` : ""}`;
+    if (editor) {
+      editor.innerHTML = nextHtml;
+      setComposeBody(editor.innerText);
+    }
+    setComposeBodyHtml(nextHtml);
+  }
+
   function openNewCompose(to = "", subject = "", body = "") {
     setActiveDraftId(null);
     setComposeTo(to);
@@ -752,7 +784,13 @@ export default function App() {
     setActiveRecipientField(null);
     setComposeSubject(subject);
     setComposeBody(body);
-    setComposeBodyHtml(body ? textToBasicHtml(body) : "");
+    const isReplyOrFwd = /^(re|rv|fwd?):/i.test(subject.trim());
+    const sigId = isReplyOrFwd ? config.sig_reply_id : config.sig_new_id;
+    const sigHtml = getSignatureHtmlById(sigId);
+    const initialHtml = body ? textToBasicHtml(body) : "";
+    setComposeBodyHtml(
+      sigHtml ? `${initialHtml}<br><br>${sigHtml}` : initialHtml
+    );
     composeSeedRef.current += 1;
     setComposeSeed(composeSeedRef.current);
     setComposeFiles([]);
@@ -786,21 +824,24 @@ export default function App() {
     setComposeOpen(false);
   }
 
-  function getContactSuggestions(rawValue: string): ContactInfo[] {
+  function getContactSuggestions(rawValue: string): { name: string; email: string; role?: string }[] {
     const lastSeg = rawValue.split(/[;,]/).pop() || "";
     const spaceAfterEmail = lastSeg.match(/^\s*([^@\s]+@[^@\s]+\.[^@\s]+)\s+(.*)$/i);
-    if (spaceAfterEmail) {
-      const token = spaceAfterEmail[2].trim().toLowerCase();
-      if (!token) return contacts.slice(0, 6);
-      return contacts
-        .filter((c) => c.name.toLowerCase().includes(token) || c.email.toLowerCase().includes(token))
-        .slice(0, 6);
+    const token = spaceAfterEmail ? spaceAfterEmail[2].trim().toLowerCase() : lastSeg.trim().toLowerCase();
+    if (!token) {
+      return spaceAfterEmail ? contacts.slice(0, 6) : [];
     }
-    const token = lastSeg.trim().toLowerCase();
-    if (!token) return [];
-    return contacts
+    const matchingGroups = contactGroups
+      .filter((g) => g.emails.length > 0 && g.name.toLowerCase().includes(token))
+      .slice(0, 3)
+      .map((g) => ({
+        name: `👥 Grupo: ${g.name} (${g.emails.length})`,
+        email: g.emails.join("; "),
+      }));
+    const matchingContacts = contacts
       .filter((c) => c.name.toLowerCase().includes(token) || c.email.toLowerCase().includes(token))
       .slice(0, 6);
+    return [...matchingGroups, ...matchingContacts];
   }
 
   function applyContactSuggestion(field: "to" | "cc" | "bcc", email: string) {
@@ -1083,6 +1124,7 @@ export default function App() {
       try {
         const localC = await loadLocalContacts();
         if (localC.length > 0) setContacts(localC);
+        loadContactGroups().then(setContactGroups).catch(() => {});
         const cfg = await getConfig();
         setConfig(cfg);
         if (cfg.gmail_email) {
@@ -1950,7 +1992,10 @@ export default function App() {
     setSideApp(app);
     if (!isTauri()) return;
     try {
-      if (app === "contacts") setContacts(await getGoogleContacts());
+      if (app === "contacts") {
+        setContacts(await getGoogleContacts());
+        loadContactGroups().then(setContactGroups).catch(() => {});
+      }
       if (app === "calendar") setCalendarEvents(await getGoogleCalendar());
       if (app === "tasks") setTasks(await getGoogleTasks());
     } catch (e) {
@@ -2500,17 +2545,62 @@ export default function App() {
       <div className="flex-1 flex min-h-0 px-2 pb-2 gap-2 overflow-hidden">
         {/* SIDEBAR */}
         <aside className="w-56 shrink-0 flex flex-col gap-3 py-1 pr-1 overflow-y-auto">
-          <div className="px-1 relative z-10">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                openNewCompose();
-              }}
-              className="inline-flex items-center gap-2.5 px-5 py-3 rounded-2xl bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold text-sm shadow-md cursor-pointer hover:brightness-110 active:scale-[0.98] transition"
-            >
-              ✏️ <span>Redactar</span>
-            </button>
+          <div className="px-1 space-y-1.5 relative z-10">
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--card)] border border-[var(--border)] text-xs">
+              <button
+                type="button"
+                onClick={() => setAppTab("mail")}
+                className={`py-1.5 px-2 rounded-lg font-semibold transition cursor-pointer ${
+                  appTab === "mail"
+                    ? "bg-[var(--primary)] text-[var(--primary-foreground)] shadow"
+                    : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                }`}
+              >
+                📧 Correo
+              </button>
+              <button
+                type="button"
+                onClick={() => setAppTab("chat")}
+                className={`py-1.5 px-2 rounded-lg font-semibold transition flex items-center justify-center gap-1 cursor-pointer ${
+                  appTab === "chat"
+                    ? "bg-emerald-600 text-white shadow"
+                    : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                }`}
+              >
+                <span>💬 Chat</span>
+                {chatUnreadCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-red-500 text-white text-[10px] font-bold">
+                    {chatUnreadCount}
+                  </span>
+                )}
+              </button>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openNewCompose();
+                }}
+                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold text-sm shadow-md cursor-pointer hover:brightness-110 active:scale-[0.98] transition"
+              >
+                ✏️ <span>Redactar</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (isTauri()) {
+                    openGoogleChatWindow().catch((e) => notify(`Error abriendo Google Chat: ${e}`));
+                  } else {
+                    window.open("https://chat.google.com", "_blank");
+                  }
+                }}
+                title="Abrir Google Chat (ventana integrada)"
+                className="px-3 py-2.5 rounded-2xl bg-[var(--card)] border border-[var(--border)] hover:border-emerald-500 text-xs font-semibold cursor-pointer transition"
+              >
+                💬 GChat
+              </button>
+            </div>
           </div>
 
           <nav className="space-y-0.5 text-xs">
@@ -2747,8 +2837,27 @@ export default function App() {
           </div>
         </aside>
 
+        {/* PUTRUELE CHAT (KEEP MOUNTED FOR LIVE NOTIFICATIONS) */}
+        <div className={appTab === "chat" ? "flex-1 flex min-w-0 min-h-0" : "hidden"}>
+          <PutrueleChat
+            config={config}
+            onOpenSettings={() => {
+              setSettingsTab("chat");
+              setShowSettings(true);
+            }}
+            onNotify={notify}
+            onUnreadChange={setChatUnreadCount}
+            onNewChatMessage={(sender, body) => {
+              playNewMailSound();
+              if (isTauri()) {
+                sendNativeNotification(`💬 ${sender}`, body).catch(() => {});
+              }
+            }}
+          />
+        </div>
+
         {/* MAIN CARD */}
-        <main className="flex-1 bg-[var(--card)] border border-[var(--border)] rounded-2xl flex flex-col min-w-0 overflow-hidden">
+        <main className={appTab === "mail" ? "flex-1 bg-[var(--card)] border border-[var(--border)] rounded-2xl flex flex-col min-w-0 overflow-hidden" : "hidden"}>
           {/* Ribbon + Gmail Selection Toolbar */}
           <div className="px-3 py-2 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-1.5 relative">
@@ -3519,6 +3628,138 @@ export default function App() {
                   </form>
                 </div>
               )}
+              {sideApp === "contacts" && (
+                <div className="space-y-2 pb-2 border-b border-[var(--border)]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--muted-foreground)]">
+                      👥 Grupos ({contactGroups.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingGroup({
+                          id: `local_${Date.now()}`,
+                          name: "",
+                          emails: [],
+                          source: "local",
+                        })
+                      }
+                      className="px-2 py-0.5 rounded bg-[var(--primary)]/20 text-[var(--primary)] text-[11px] font-semibold cursor-pointer"
+                    >
+                      + Nuevo grupo
+                    </button>
+                  </div>
+
+                  {editingGroup && (
+                    <div className="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--primary)]/50 space-y-2">
+                      <input
+                        value={editingGroup.name}
+                        onChange={(e) => setEditingGroup({ ...editingGroup, name: e.target.value })}
+                        placeholder="Nombre del grupo (ej: Hortalizas)"
+                        className="w-full px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)] text-xs"
+                      />
+                      <textarea
+                        value={editingGroup.emails.join("; ")}
+                        onChange={(e) =>
+                          setEditingGroup({
+                            ...editingGroup,
+                            emails: e.target.value
+                              .split(/[;,\n]+/)
+                              .map((s) => s.trim().toLowerCase())
+                              .filter(Boolean),
+                          })
+                        }
+                        rows={3}
+                        placeholder="Correos separados por ; o Enter..."
+                        className="w-full px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)] text-xs"
+                      />
+                      <div className="flex justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditingGroup(null)}
+                          className="px-2 py-1 rounded border border-[var(--border)] text-[11px] cursor-pointer"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!editingGroup.name.trim()) return notify("Ingresá un nombre para el grupo");
+                            const clean: ContactGroupInfo = {
+                              ...editingGroup,
+                              name: editingGroup.name.trim(),
+                            };
+                            if (isTauri()) {
+                              setContactGroups(await saveContactGroup(clean));
+                            } else {
+                              setContactGroups((prev) => [
+                                clean,
+                                ...prev.filter((x) => x.id !== clean.id),
+                              ]);
+                            }
+                            setEditingGroup(null);
+                            notify(`✓ Grupo "${clean.name}" guardado`);
+                          }}
+                          className="px-2.5 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] text-[11px] font-semibold cursor-pointer"
+                        >
+                          Guardar
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {contactGroups.map((g) => (
+                    <div
+                      key={g.id}
+                      className="p-2 rounded-lg bg-[var(--background)] border border-[var(--border)] flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold truncate">
+                          👥 {g.name}{" "}
+                          <span className="text-[10px] text-[var(--muted-foreground)] font-normal">
+                            ({g.emails.length})
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-[var(--muted-foreground)] truncate">
+                          {g.source === "google" ? "Google Contacts" : "Grupo local"}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openNewCompose(g.emails.join("; "))}
+                          className="px-1.5 py-1 border border-[var(--border)] rounded hover:border-[var(--primary)] cursor-pointer"
+                          title="Enviar correo a todo el grupo"
+                        >
+                          ✉️
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingGroup(g)}
+                          className="px-1.5 py-1 border border-[var(--border)] rounded hover:border-[var(--primary)] cursor-pointer"
+                          title="Editar grupo"
+                        >
+                          ✏️
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (isTauri()) {
+                              setContactGroups(await deleteContactGroup(g.id));
+                            } else {
+                              setContactGroups((prev) => prev.filter((x) => x.id !== g.id));
+                            }
+                          }}
+                          className="px-1.5 py-1 border border-[var(--border)] rounded text-red-400 hover:border-red-400 cursor-pointer"
+                          title="Eliminar grupo"
+                        >
+                          🗑️
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
               {sideApp === "contacts" && contacts.map((c) => (
                 <div key={c.email} className="p-2 rounded-lg bg-[var(--background)] border border-[var(--border)] flex justify-between items-center">
                   <div className="truncate">
@@ -3841,6 +4082,23 @@ export default function App() {
                 >
                   Tx
                 </button>
+                {(config.signatures || []).length > 0 && (
+                  <select
+                    title="Insertar o cambiar firma"
+                    defaultValue=""
+                    onChange={(e) => {
+                      swapComposeSignature(e.target.value);
+                      e.target.value = "";
+                    }}
+                    className="ml-auto px-2 py-0.5 rounded bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] text-[11px] focus:outline-none cursor-pointer"
+                  >
+                    <option value="" disabled>✍️ Firma...</option>
+                    <option value="__none__">(Quitar firma)</option>
+                    {(config.signatures || []).map((s) => (
+                      <option key={s.id} value={s.id}>{s.name}</option>
+                    ))}
+                  </select>
+                )}
               </div>
               <div className="flex-1 p-4 flex flex-col gap-2 overflow-y-auto">
                 <div
@@ -3953,15 +4211,17 @@ export default function App() {
       {/* SETTINGS MODAL */}
       {showSettings && (
         <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-          <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl w-full max-w-2xl p-5 space-y-4 text-xs">
+          <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-5 space-y-4 text-xs">
             <div className="flex justify-between items-center border-b border-[var(--border)] pb-2">
               <h2 className="text-sm font-semibold">Configuración Híbrida (Gmail IMAP + Allytech SMTP)</h2>
               <button onClick={() => setShowSettings(false)}>✕</button>
             </div>
-            <div className="flex gap-4 border-b border-[var(--border)]">
+            <div className="flex flex-wrap gap-4 border-b border-[var(--border)]">
               <button onClick={() => setSettingsTab("gmail")} className={`pb-2 ${settingsTab === "gmail" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>1. Cuenta IMAP (Gmail / Otros)</button>
               <button onClick={() => setSettingsTab("smtp")} className={`pb-2 ${settingsTab === "smtp" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>2. Salida SMTP (Allytech)</button>
               <button onClick={() => setSettingsTab("sync")} className={`pb-2 ${settingsTab === "sync" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>3. Sincronización IMAP</button>
+              <button onClick={() => setSettingsTab("signatures")} className={`pb-2 ${settingsTab === "signatures" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>4. ✍️ Firmas Pro</button>
+              <button onClick={() => setSettingsTab("chat")} className={`pb-2 ${settingsTab === "chat" ? "border-b-2 border-emerald-500 text-emerald-400 font-semibold" : ""}`}>5. 💬 Putruele Chat</button>
             </div>
 
             {settingsTab === "gmail" && (() => {
@@ -4312,6 +4572,87 @@ export default function App() {
                       </label>
                     ))}
                   </div>
+                </div>
+              </div>
+            )}
+
+            {settingsTab === "signatures" && (
+              <SignatureSettings
+                signatures={config.signatures || []}
+                sigNewId={config.sig_new_id || ""}
+                sigReplyId={config.sig_reply_id || ""}
+                defaultName={config.smtp_display_name || ""}
+                defaultEmail={config.smtp_email || config.gmail_email || ""}
+                onChange={(next) =>
+                  setConfig({
+                    ...config,
+                    signatures: next.signatures,
+                    sig_new_id: next.sig_new_id,
+                    sig_reply_id: next.sig_reply_id,
+                  })
+                }
+              />
+            )}
+
+            {settingsTab === "chat" && (
+              <div className="space-y-4">
+                <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-1.5">
+                  <div className="font-bold text-emerald-400">💬 Putruele Chat (Estilo WhatsApp con Supabase)</div>
+                  <div className="text-[11px] text-[var(--muted-foreground)] leading-relaxed">
+                    1) Creá un proyecto gratis en <strong>supabase.com</strong>.<br />
+                    2) Entrá a <strong>SQL Editor</strong>, pegá el script de abajo y tocá <strong>Run</strong>.<br />
+                    3) Copiá tu <strong>Project URL</strong> y <strong>anon public key</strong> (desde <em>Project Settings → API</em>) y pegalas acá abajo.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(SUPABASE_CHAT_SQL);
+                      notify("✓ Script SQL copiado al portapapeles");
+                    }}
+                    className="mt-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs cursor-pointer"
+                  >
+                    📋 Copiar Script SQL de instalación
+                  </button>
+                </div>
+
+                <div className="space-y-2.5">
+                  <label className="block space-y-1">
+                    <span className="text-[var(--muted-foreground)]">Supabase Project URL:</span>
+                    <input
+                      value={config.supabase_url || ""}
+                      onChange={(e) => setConfig({ ...config, supabase_url: e.target.value })}
+                      placeholder="https://tuproyecto.supabase.co"
+                      className="w-full px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[var(--muted-foreground)]">Supabase Anon Key:</span>
+                    <input
+                      type="password"
+                      value={config.supabase_anon_key || ""}
+                      onChange={(e) => setConfig({ ...config, supabase_anon_key: e.target.value })}
+                      placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6..."
+                      className="w-full px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[var(--muted-foreground)]">Dominios permitidos (separados por coma):</span>
+                    <input
+                      value={config.chat_allowed_domains ?? "putruele.com.ar"}
+                      onChange={(e) => setConfig({ ...config, chat_allowed_domains: e.target.value })}
+                      placeholder="putruele.com.ar, conosurargentina.com"
+                      className="w-full px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[var(--muted-foreground)]">Correos externos puntuales permitidos (opcional, separados por coma):</span>
+                    <input
+                      value={config.chat_allowed_emails || ""}
+                      onChange={(e) => setConfig({ ...config, chat_allowed_emails: e.target.value })}
+                      placeholder="ejemplo@gmail.com, otro@empresa.com"
+                      className="w-full px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
+                    />
+                  </label>
                 </div>
               </div>
             )}

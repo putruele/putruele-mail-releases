@@ -20,6 +20,50 @@ export interface AccountConfig {
   background_sync?: boolean;
   attachment_mode?: string;
   synced_labels?: string[];
+  signatures?: SignatureItem[];
+  sig_new_id?: string;
+  sig_reply_id?: string;
+  supabase_url?: string;
+  supabase_anon_key?: string;
+  chat_allowed_domains?: string;
+  chat_allowed_emails?: string;
+}
+
+export interface SignatureItem {
+  id: string;
+  name: string;
+  html: string;
+}
+
+export interface ContactGroupInfo {
+  id: string;
+  name: string;
+  emails: string[];
+  source?: string;
+}
+
+export interface ChatUser {
+  email: string;
+  name: string;
+  domain: string;
+  last_seen: string;
+}
+
+export interface ChatChannel {
+  id: string;
+  name: string;
+  is_dm: boolean;
+  participants: string[];
+  created_at?: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  channel_id: string;
+  sender_email: string;
+  sender_name: string;
+  body: string;
+  created_at: string;
 }
 
 export interface AttachmentMeta {
