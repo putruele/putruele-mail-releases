@@ -120,6 +120,14 @@ async fn check_folder_incremental(
         for rec in &res.new_emails {
             let _ = db::upsert_single_email_cache(&folder, rec);
         }
+        if !res.updated_flags.is_empty() {
+            let flag_updates: Vec<(u32, Option<bool>, Option<bool>)> = res
+                .updated_flags
+                .iter()
+                .map(|f| (f.uid, Some(f.unread), Some(f.starred)))
+                .collect();
+            let _ = db::update_email_flags_in_cache(&folder, &flag_updates);
+        }
         if !res.removed_uids.is_empty() {
             let _ = db::delete_emails_from_cache(&folder, &res.removed_uids);
         }
@@ -411,7 +419,9 @@ fn set_unread(folder: String, uid: u32, unread: bool) -> Result<(), String> {
     let _guard = AttachmentPriorityGuard::acquire();
     let cfg = db::load_config()?;
     let src = if folder == "inbox" { "INBOX" } else { folder.as_str() };
-    imap_client::set_unread(&cfg, src, uid, unread)
+    imap_client::set_unread(&cfg, src, uid, unread)?;
+    let _ = db::update_email_flags_in_cache(&folder, &[(uid, Some(unread), None)]);
+    Ok(())
 }
 
 #[tauri::command]
@@ -419,14 +429,20 @@ fn set_unread_batch(folder: String, uids: Vec<u32>, unread: bool) -> Result<(), 
     let _guard = AttachmentPriorityGuard::acquire();
     let cfg = db::load_config()?;
     let src = if folder == "inbox" { "INBOX" } else { folder.as_str() };
-    imap_client::set_unread_batch(&cfg, src, &uids, unread)
+    imap_client::set_unread_batch(&cfg, src, &uids, unread)?;
+    let updates: Vec<(u32, Option<bool>, Option<bool>)> =
+        uids.iter().map(|&u| (u, Some(unread), None)).collect();
+    let _ = db::update_email_flags_in_cache(&folder, &updates);
+    Ok(())
 }
 
 #[tauri::command]
 fn set_starred(folder: String, uid: u32, starred: bool) -> Result<(), String> {
     let cfg = db::load_config()?;
     let src = if folder == "inbox" { "INBOX" } else { folder.as_str() };
-    imap_client::set_starred(&cfg, src, uid, starred)
+    imap_client::set_starred(&cfg, src, uid, starred)?;
+    let _ = db::update_email_flags_in_cache(&folder, &[(uid, None, Some(starred))]);
+    Ok(())
 }
 
 #[tauri::command]

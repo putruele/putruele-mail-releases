@@ -835,7 +835,7 @@ pub fn fetch_single_email(
         .select(&resolved)
         .map_err(|e| format!("No se pudo abrir '{resolved}': {e}"))?;
     let messages = session
-        .uid_fetch(uid.to_string(), "(UID FLAGS RFC822)")
+        .uid_fetch(uid.to_string(), "(UID FLAGS BODY.PEEK[])")
         .map_err(|e| format!("Error leyendo correo {uid}: {e}"))?;
     let msg = messages
         .iter()
@@ -975,7 +975,7 @@ pub fn fetch_attachment_data(
         .select(&resolved)
         .map_err(|e| format!("No se pudo abrir '{resolved}': {e}"))?;
     let messages = session
-        .uid_fetch(uid.to_string(), "(UID RFC822)")
+        .uid_fetch(uid.to_string(), "(UID BODY.PEEK[])")
         .map_err(|e| format!("Error leyendo correo {uid}: {e}"))?;
     let msg = messages
         .iter()

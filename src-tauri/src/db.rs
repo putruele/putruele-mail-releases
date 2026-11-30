@@ -102,6 +102,44 @@ pub fn upsert_single_email_cache(folder: &str, item: &EmailRecord) -> Result<(),
     Ok(())
 }
 
+pub fn update_email_flags_in_cache(
+    folder: &str,
+    updates: &[(u32, Option<bool>, Option<bool>)],
+) -> Result<(), String> {
+    if updates.is_empty() {
+        return Ok(());
+    }
+    let mut conn = init_db()?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for &(uid, unread_opt, starred_opt) in updates {
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT json FROM emails WHERE folder = ?1 AND uid = ?2",
+                params![folder, uid],
+                |row| row.get(0),
+            )
+            .ok();
+        if let Some(json_str) = existing {
+            if let Ok(mut rec) = serde_json::from_str::<EmailRecord>(&json_str) {
+                if let Some(u) = unread_opt {
+                    rec.unread = u;
+                }
+                if let Some(s) = starred_opt {
+                    rec.starred = s;
+                }
+                if let Ok(new_json) = serde_json::to_string(&rec) {
+                    let _ = tx.execute(
+                        "UPDATE emails SET json = ?1 WHERE folder = ?2 AND uid = ?3",
+                        params![new_json, folder, uid],
+                    );
+                }
+            }
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 pub fn delete_emails_from_cache(folder: &str, uids: &[u32]) -> Result<(), String> {
     if uids.is_empty() {
         return Ok(());

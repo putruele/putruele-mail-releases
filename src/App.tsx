@@ -70,7 +70,7 @@ import { PutrueleChat, SUPABASE_CHAT_SQL } from "./components/PutrueleChat";
 import { SignatureSettings } from "./components/SignatureSettings";
 import { MailRulesSettings } from "./components/MailRulesSettings";
 
-const APP_VERSION = "0.1.7";
+const APP_VERSION = "0.1.8";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
