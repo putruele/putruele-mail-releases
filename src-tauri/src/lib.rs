@@ -532,24 +532,121 @@ fn delete_contact_group(id: String) -> Result<Vec<models::ContactGroupInfo>, Str
 }
 
 #[tauri::command]
-async fn open_google_chat_window(app: tauri::AppHandle) -> Result<(), String> {
+async fn open_google_chat_window(app: tauri::AppHandle, hidden: Option<bool>) -> Result<(), String> {
     use tauri::Manager;
+    let start_hidden = hidden.unwrap_or(false);
     if let Some(win) = app.get_webview_window("google_chat") {
-        let _ = win.unminimize();
-        let _ = win.show();
-        let _ = win.set_focus();
+        if !start_hidden {
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
         return Ok(());
     }
     let url: tauri::Url = "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fchat.google.com%2F"
         .parse()
         .map_err(|e| format!("{e}"))?;
-    tauri::WebviewWindowBuilder::new(&app, "google_chat", tauri::WebviewUrl::External(url))
+    let win = tauri::WebviewWindowBuilder::new(&app, "google_chat", tauri::WebviewUrl::External(url))
         .title("Google Chat — Putruele Mail")
         .inner_size(1100.0, 760.0)
         .center()
+        .visible(!start_hidden)
         .build()
         .map_err(|e| e.to_string())?;
+    let w_clone = win.clone();
+    win.on_window_event(move |ev| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = ev {
+            api.prevent_close();
+            let _ = w_clone.hide();
+        }
+    });
     Ok(())
+}
+
+fn parse_ics_timestamp(val: &str) -> Option<i64> {
+    let clean = val.trim();
+    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(clean, "%Y%m%dT%H%M%SZ") {
+        return Some(dt.and_utc().timestamp());
+    }
+    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(clean, "%Y%m%dT%H%M%S") {
+        use chrono::TimeZone;
+        if let Some(local_dt) = chrono::Local.from_local_datetime(&dt).single() {
+            return Some(local_dt.timestamp());
+        }
+        return Some(dt.and_utc().timestamp());
+    }
+    if let Ok(d) = chrono::NaiveDate::parse_from_str(clean, "%Y%m%d") {
+        if let Some(dt) = d.and_hms_opt(9, 0, 0) {
+            use chrono::TimeZone;
+            if let Some(local_dt) = chrono::Local.from_local_datetime(&dt).single() {
+                return Some(local_dt.timestamp());
+            }
+        }
+    }
+    None
+}
+
+#[tauri::command]
+async fn fetch_ics_events(url: String) -> Result<Vec<models::IcsEventInfo>, String> {
+    let clean_url = url.trim();
+    if clean_url.is_empty() {
+        return Ok(Vec::new());
+    }
+    let body = reqwest::get(clean_url)
+        .await
+        .map_err(|e| format!("Error leyendo calendario .ics: {e}"))?
+        .text()
+        .await
+        .map_err(|e| e.to_string())?;
+    let unfolded = body.replace("\r\n ", "").replace("\r\n\t", "").replace("\n ", "").replace("\n\t", "");
+    let now = chrono::Utc::now().timestamp();
+    let max_ts = now + 2 * 86400;
+    let min_ts = now - 3600;
+    let mut events = Vec::new();
+    let mut in_event = false;
+    let mut uid = String::new();
+    let mut summary = String::new();
+    let mut location = String::new();
+    let mut start_ts: Option<i64> = None;
+
+    for raw_line in unfolded.lines() {
+        let line = raw_line.trim();
+        if line == "BEGIN:VEVENT" {
+            in_event = true;
+            uid.clear();
+            summary.clear();
+            location.clear();
+            start_ts = None;
+        } else if line == "END:VEVENT" {
+            if in_event {
+                if let Some(ts) = start_ts {
+                    if ts >= min_ts && ts <= max_ts && !summary.is_empty() {
+                        events.push(models::IcsEventInfo {
+                            uid: if uid.is_empty() { format!("{ts}_{summary}") } else { uid.clone() },
+                            summary: summary.clone(),
+                            start_ts: ts,
+                            location: location.clone(),
+                        });
+                    }
+                }
+            }
+            in_event = false;
+        } else if in_event {
+            if let Some(rest) = line.strip_prefix("UID:") {
+                uid = rest.trim().to_string();
+            } else if let Some(rest) = line.strip_prefix("SUMMARY:") {
+                summary = rest.trim().replace("\\,", ",").replace("\\n", " ");
+            } else if let Some(rest) = line.strip_prefix("LOCATION:") {
+                location = rest.trim().replace("\\,", ",");
+            } else if line.starts_with("DTSTART") {
+                if let Some((_, val)) = line.split_once(':') {
+                    start_ts = parse_ics_timestamp(val);
+                }
+            }
+        }
+    }
+    events.sort_by_key(|e| e.start_ts);
+    Ok(events)
 }
 
 #[tauri::command]
@@ -657,6 +754,7 @@ pub fn run() {
             delete_contact_group,
             open_google_chat_window,
             open_google_calendar_window,
+            fetch_ics_events,
             get_gmail_quota,
             get_google_calendar,
             get_google_tasks,

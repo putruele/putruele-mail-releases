@@ -28,6 +28,14 @@ export interface AccountConfig {
   chat_allowed_domains?: string;
   chat_allowed_emails?: string;
   rules?: MailRule[];
+  calendar_ics_url?: string;
+}
+
+export interface IcsEventInfo {
+  uid: string;
+  summary: string;
+  start_ts: number;
+  location: string;
 }
 
 export interface MailRule {

@@ -46,6 +46,16 @@ pub struct AccountConfig {
     pub chat_allowed_emails: String,
     #[serde(default)]
     pub rules: Vec<MailRule>,
+    #[serde(default)]
+    pub calendar_ics_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IcsEventInfo {
+    pub uid: String,
+    pub summary: String,
+    pub start_ts: i64,
+    pub location: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,6 +143,7 @@ impl Default for AccountConfig {
             chat_allowed_domains: "putruele.com.ar".to_string(),
             chat_allowed_emails: String::new(),
             rules: Vec::new(),
+            calendar_ics_url: String::new(),
         }
     }
 }

@@ -216,8 +216,12 @@ export async function deleteContactGroup(
   return invoke("delete_contact_group", { id });
 }
 
-export async function openGoogleChatWindow(): Promise<void> {
-  return invoke("open_google_chat_window");
+export async function openGoogleChatWindow(hidden = false): Promise<void> {
+  return invoke("open_google_chat_window", { hidden });
+}
+
+export async function fetchIcsEvents(url: string): Promise<import("./types").IcsEventInfo[]> {
+  return invoke("fetch_ics_events", { url });
 }
 
 export async function prefetchAttachmentIfNeeded(

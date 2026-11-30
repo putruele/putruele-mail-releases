@@ -16,6 +16,7 @@ import {
   deleteGmailLabel,
   fetchAttachmentData,
   fetchEmailDetail,
+  fetchIcsEvents,
   getConfig,
   getGmailQuota,
   getGoogleCalendar,
@@ -66,7 +67,7 @@ import { PutrueleChat, SUPABASE_CHAT_SQL } from "./components/PutrueleChat";
 import { SignatureSettings } from "./components/SignatureSettings";
 import { MailRulesSettings } from "./components/MailRulesSettings";
 
-const APP_VERSION = "0.1.5";
+const APP_VERSION = "0.1.6";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -678,6 +679,24 @@ export default function App() {
   const composeEditorRef = useRef<HTMLDivElement | null>(null);
   const composeSeedRef = useRef<number>(0);
   const [composeSeed, setComposeSeed] = useState(0);
+  const [composeIsReplyAll, setComposeIsReplyAll] = useState(false);
+  const [pendingSend, setPendingSend] = useState<{
+    req: {
+      to: string;
+      cc: string;
+      bcc: string;
+      subject: string;
+      body: string;
+      body_html?: string;
+      attachments: { filename: string; content_base64: string; content_type: string }[];
+    };
+    rawBody: string;
+    rawHtml: string;
+    files: typeof composeFiles;
+    secondsLeft: number;
+  } | null>(null);
+  const pendingSendTimerRef = useRef<number | null>(null);
+  const notifiedIcsRef = useRef<Set<string>>(new Set());
   const [showColorPicker, setShowColorPicker] = useState(false);
   const [activeTextColor, setActiveTextColor] = useState("#111827");
   const savedRangeRef = useRef<Range | null>(null);
@@ -815,6 +834,7 @@ export default function App() {
     setComposeBcc("");
     setShowCc(false);
     setShowBcc(false);
+    setComposeIsReplyAll(false);
     setActiveRecipientField(null);
     setComposeSubject(subject);
     setComposeBody(body);
@@ -1012,10 +1032,17 @@ export default function App() {
       const data = await fetchAttachmentData(folder, mail.uid, filename);
       if (/\.(xlsx?|xlsm|ods)$/i.test(data.filename) || data.content_type.includes("excel") || data.content_type.includes("spreadsheet")) {
         try {
-          const wb = XLSX.read(data.base64_data, { type: "base64" });
+          const wb = XLSX.read(data.base64_data, { type: "base64", cellDates: true, cellNF: true });
           const sheets = wb.SheetNames.map((name) => {
             const ws = wb.Sheets[name];
-            const rawRows = (XLSX.utils.sheet_to_json<string[]>(ws, { header: 1, defval: "" }) as string[][]).slice(0, 400);
+            const rawRows = (
+              XLSX.utils.sheet_to_json<string[]>(ws, {
+                header: 1,
+                raw: false,
+                dateNF: "dd/mm/yyyy",
+                defval: "",
+              }) as string[][]
+            ).slice(0, 400);
             let maxCol = 1;
             for (const r of rawRows) {
               for (let c = Math.min(r.length, 40) - 1; c >= 0; c--) {
@@ -1206,6 +1233,11 @@ export default function App() {
               })
               .catch(() => {});
           }
+          if (localStorage.getItem("pm_gchat_enabled") === "1") {
+            setTimeout(() => {
+              openGoogleChatWindow(true).catch(() => {});
+            }, 3500);
+          }
         } else {
           setShowSettings(true);
         }
@@ -1214,6 +1246,35 @@ export default function App() {
       }
     })();
   }, []);
+
+  useEffect(() => {
+    const icsUrl = (config.calendar_ics_url || "").trim();
+    if (!isTauri() || !icsUrl) return;
+    const checkIcs = async () => {
+      try {
+        const events = await fetchIcsEvents(icsUrl);
+        const nowSec = Math.floor(Date.now() / 1000);
+        for (const ev of events) {
+          const diffMin = Math.round((ev.start_ts - nowSec) / 60);
+          if (diffMin >= -2 && diffMin <= 15 && !notifiedIcsRef.current.has(ev.uid)) {
+            notifiedIcsRef.current.add(ev.uid);
+            const whenTxt = diffMin <= 0 ? "Ahora" : `en ${diffMin} min`;
+            playNewMailSound();
+            sendNativeNotification(`📅 Evento (${whenTxt})`, ev.summary).catch(() => {});
+            notify(`📅 Recordatorio (${whenTxt}): ${ev.summary}`);
+          }
+        }
+      } catch {
+        // silent retry
+      }
+    };
+    const t = setTimeout(checkIcs, 5000);
+    const iv = setInterval(checkIcs, 120000);
+    return () => {
+      clearTimeout(t);
+      clearInterval(iv);
+    };
+  }, [config.calendar_ics_url]);
 
   useEffect(() => {
     const activeKey = currentLabel || currentFolder;
@@ -1422,7 +1483,7 @@ export default function App() {
         knownInboxUidsRef.current = new Set(cachedList.map((m) => m.uid));
       }
       setEmails(cachedList);
-      setSelectedUid(cachedList[0]?.uid ?? null);
+      setSelectedUid(layoutMode === "gmail" ? null : (cachedList[0]?.uid ?? null));
     } catch {
       // ignorar si aún no hay caché
     }
@@ -1489,7 +1550,13 @@ export default function App() {
           return item;
         })
       );
-      setSelectedUid((prev) => (prev && items.some((m) => m.uid === prev) ? prev : (items[0]?.uid ?? null)));
+      setSelectedUid((prev) =>
+        layoutMode === "gmail"
+          ? null
+          : prev && items.some((m) => m.uid === prev)
+          ? prev
+          : (items[0]?.uid ?? null)
+      );
       setProgressTask({ label: "Actualizando etiquetas...", pct: 85 });
       const lbls = await syncLabels();
       if (syncSeqRef.current !== seq) return;
@@ -1813,6 +1880,7 @@ export default function App() {
     const subj = mail.subject.toLowerCase().startsWith("re:") ? mail.subject : `Re: ${mail.subject}`;
     const quote = `\n\n--- El ${mail.date_display}, ${mail.from_name || mail.from_email} escribió: ---\n${mail.body_text || mail.snippet || ""}`;
     openNewCompose(fromEmail, subj, quote);
+    setComposeIsReplyAll(true);
     if (others.length > 0) {
       setComposeCc(others.join("; "));
       setShowCc(true);
@@ -2022,33 +2090,25 @@ export default function App() {
     notify(`✓ Etiqueta "${clean}" creada en Gmail`);
   }
 
-  async function handleSend() {
-    if (!composeTo.trim()) return notify("Ingresá un destinatario");
+  async function executePendingSend(req: {
+    to: string;
+    cc: string;
+    bcc: string;
+    subject: string;
+    body: string;
+    body_html?: string;
+    attachments: { filename: string; content_base64: string; content_type: string }[];
+  }) {
     sendingRef.current = true;
     lastActivityRef.current = Date.now();
     setSending(true);
     setProgressTask({ label: `Enviando por ${config.smtp_host} (${config.smtp_port})...`, pct: 45 });
     try {
-      const plainText = composeEditorRef.current ? composeEditorRef.current.innerText : composeBody;
-      const htmlBody = composeEditorRef.current ? composeEditorRef.current.innerHTML : composeBodyHtml;
       if (isTauri()) {
-        await sendEmail({
-          to: composeTo.trim(),
-          cc: composeCc.trim(),
-          bcc: composeBcc.trim(),
-          subject: composeSubject.trim() || "(Sin asunto)",
-          body: plainText,
-          body_html: htmlBody || undefined,
-          attachments: composeFiles.map((f) => ({
-            filename: f.filename,
-            content_base64: f.content_base64,
-            content_type: f.content_type,
-          })),
-        });
+        await sendEmail(req);
       }
       setProgressTask({ label: "Guardando copia en [Gmail]/Enviados...", pct: 100 });
       loadLocalContacts().then(setContacts).catch(() => {});
-      discardActiveDraft();
       notify("✓ Enviado por Allytech SMTP y guardado en [Gmail]/Enviados");
     } catch (e: any) {
       notify(`Error enviando: ${e}`);
@@ -2059,6 +2119,82 @@ export default function App() {
         if (!syncingRef.current) setProgressTask(null);
       }, 1500);
     }
+  }
+
+  function cancelPendingSend() {
+    if (pendingSendTimerRef.current) {
+      window.clearInterval(pendingSendTimerRef.current);
+      pendingSendTimerRef.current = null;
+    }
+    if (!pendingSend) return;
+    const ps = pendingSend;
+    setPendingSend(null);
+    setComposeTo(ps.req.to);
+    setComposeCc(ps.req.cc);
+    setComposeBcc(ps.req.bcc);
+    if (ps.req.cc) setShowCc(true);
+    if (ps.req.bcc) setShowBcc(true);
+    setComposeSubject(ps.req.subject === "(Sin asunto)" ? "" : ps.req.subject);
+    setComposeBody(ps.rawBody);
+    setComposeBodyHtml(ps.rawHtml);
+    composeSeedRef.current += 1;
+    setComposeSeed(composeSeedRef.current);
+    setComposeFiles(ps.files);
+    setComposeMin(false);
+    setComposeOpen(true);
+    notify("✓ Envío cancelado — podés editar tu correo");
+  }
+
+  async function handleSend() {
+    if (!composeTo.trim()) return notify("Ingresá un destinatario");
+    const allRecipients = `${composeTo};${composeCc};${composeBcc}`
+      .split(/[;,\s]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.includes("@"));
+    if (composeIsReplyAll && allRecipients.length >= 2) {
+      const previewList = allRecipients.slice(0, 6).join(", ") + (allRecipients.length > 6 ? ` y ${allRecipients.length - 6} más` : "");
+      const ok = window.confirm(
+        `⚠️ Atención: estás respondiendo A TODOS (${allRecipients.length} destinatarios):\n\n${previewList}\n\n¿Confirmás enviarlo a todos?`
+      );
+      if (!ok) return;
+    }
+    const plainText = composeEditorRef.current ? composeEditorRef.current.innerText : composeBody;
+    const htmlBody = composeEditorRef.current ? composeEditorRef.current.innerHTML : composeBodyHtml;
+    const req = {
+      to: composeTo.trim(),
+      cc: composeCc.trim(),
+      bcc: composeBcc.trim(),
+      subject: composeSubject.trim() || "(Sin asunto)",
+      body: plainText,
+      body_html: htmlBody || undefined,
+      attachments: composeFiles.map((f) => ({
+        filename: f.filename,
+        content_base64: f.content_base64,
+        content_type: f.content_type,
+      })),
+    };
+    const snapshotFiles = [...composeFiles];
+    if (pendingSendTimerRef.current) {
+      window.clearInterval(pendingSendTimerRef.current);
+      pendingSendTimerRef.current = null;
+    }
+    discardActiveDraft();
+    setComposeIsReplyAll(false);
+    setPendingSend({ req, rawBody: plainText, rawHtml: htmlBody, files: snapshotFiles, secondsLeft: 5 });
+    let secs = 5;
+    pendingSendTimerRef.current = window.setInterval(() => {
+      secs -= 1;
+      if (secs <= 0) {
+        if (pendingSendTimerRef.current) {
+          window.clearInterval(pendingSendTimerRef.current);
+          pendingSendTimerRef.current = null;
+        }
+        setPendingSend(null);
+        executePendingSend(req);
+      } else {
+        setPendingSend((cur) => (cur ? { ...cur, secondsLeft: secs } : null));
+      }
+    }, 1000);
   }
 
   function handleAttachFiles(fileList: FileList | null) {
@@ -2700,7 +2836,8 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   if (isTauri()) {
-                    openGoogleChatWindow().catch((e) => notify(`Error abriendo Google Chat: ${e}`));
+                    localStorage.setItem("pm_gchat_enabled", "1");
+                    openGoogleChatWindow(false).catch((e) => notify(`Error abriendo Google Chat: ${e}`));
                   } else {
                     window.open("https://chat.google.com", "_blank");
                   }
@@ -4869,6 +5006,21 @@ export default function App() {
                   </select>
                 </div>
 
+                <div>
+                  <label className="block text-[var(--muted-foreground)] mb-1">
+                    📅 Recordatorios de Google Calendar (Dirección secreta .ics, sin OAuth)
+                  </label>
+                  <input
+                    value={config.calendar_ics_url || ""}
+                    onChange={(e) => setConfig({ ...config, calendar_ics_url: e.target.value })}
+                    placeholder="https://calendar.google.com/calendar/ical/.../basic.ics"
+                    className="w-full px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
+                  />
+                  <div className="text-[10px] text-[var(--muted-foreground)] mt-1">
+                    En Google Calendar Web → Configuración de tu calendario → Integrar calendario → Dirección secreta en formato iCal. Te avisa 15 min antes en Windows.
+                  </div>
+                </div>
+
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
@@ -5201,9 +5353,85 @@ export default function App() {
             </div>
             <div className="flex-1 overflow-auto p-4 bg-[var(--background)] flex flex-col items-center justify-center min-h-[300px]">
               {excelSheets.length > 0 ? (
-                <div className="w-full h-[70vh] flex flex-col gap-2">
-                  {excelSheets.length > 1 && (
-                    <div className="flex gap-1.5 overflow-x-auto pb-1 shrink-0">
+                <div className="w-full h-[70vh] flex flex-col rounded-lg overflow-hidden border border-[#cbd5e1] bg-white text-[#111827]">
+                  <div className="flex-1 overflow-auto">
+                    {(() => {
+                      const rows = (excelSheets[activeSheetIdx]?.rows || []).slice(0, excelVisibleRows);
+                      const colCount = rows.reduce((mx, r) => Math.max(mx, r.length), 1);
+                      const colLabel = (idx: number) => {
+                        let s = "";
+                        let n = idx + 1;
+                        while (n > 0) {
+                          const rem = (n - 1) % 26;
+                          s = String.fromCharCode(65 + rem) + s;
+                          n = Math.floor((n - 1) / 26);
+                        }
+                        return s;
+                      };
+                      return (
+                        <table className="w-full border-collapse text-xs font-sans">
+                          <thead className="sticky top-0 z-10">
+                            <tr className="bg-[#f3f4f6] text-[#4b5563]">
+                              <th className="w-10 min-w-[40px] px-1.5 py-1 border border-[#d1d5db] bg-[#e5e7eb] text-[11px] font-semibold text-center select-none" />
+                              {Array.from({ length: colCount }).map((_, cIdx) => (
+                                <th
+                                  key={cIdx}
+                                  className="px-2.5 py-1 border border-[#d1d5db] bg-[#f3f4f6] text-[11px] font-semibold text-center select-none"
+                                >
+                                  {colLabel(cIdx)}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {rows.map((row, rIdx) => (
+                              <tr
+                                key={rIdx}
+                                className={
+                                  rIdx === 0
+                                    ? "bg-[#e8f5e9] font-bold text-[#14532d]"
+                                    : rIdx % 2 === 1
+                                    ? "bg-white hover:bg-[#eff6ff]"
+                                    : "bg-[#f9fafb] hover:bg-[#eff6ff]"
+                                }
+                              >
+                                <td className="px-1.5 py-1 border border-[#d1d5db] bg-[#f3f4f6] text-[#6b7280] text-[11px] text-center font-mono select-none">
+                                  {rIdx + 1}
+                                </td>
+                                {Array.from({ length: colCount }).map((_, cIdx) => {
+                                  const val = row[cIdx] ?? "";
+                                  const isNumeric = /^-?\$?\s?[\d.,]+%?$/.test(val.trim()) && val.trim() !== "";
+                                  return (
+                                    <td
+                                      key={cIdx}
+                                      className={`px-2.5 py-1 border border-[#d1d5db] whitespace-nowrap max-w-[260px] truncate ${
+                                        isNumeric && rIdx > 0 ? "text-right tabular-nums" : "text-left"
+                                      }`}
+                                      title={val}
+                                    >
+                                      {val}
+                                    </td>
+                                  );
+                                })}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      );
+                    })()}
+                    {(excelSheets[activeSheetIdx]?.rows.length || 0) > excelVisibleRows && (
+                      <div className="p-3 text-center border-t border-[#d1d5db] bg-[#f9fafb]">
+                        <button
+                          onClick={() => setExcelVisibleRows((v) => v + 150)}
+                          className="px-4 py-1.5 rounded-lg bg-[#16a34a] text-white text-xs font-semibold hover:bg-[#15803d] transition cursor-pointer"
+                        >
+                          Mostrar más filas ({excelVisibleRows} de {excelSheets[activeSheetIdx]?.rows.length})
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  {excelSheets.length > 0 && (
+                    <div className="px-2 py-1.5 bg-[#f3f4f6] border-t border-[#d1d5db] flex gap-1 overflow-x-auto shrink-0">
                       {excelSheets.map((s, idx) => (
                         <button
                           key={s.name}
@@ -5211,10 +5439,10 @@ export default function App() {
                             setActiveSheetIdx(idx);
                             setExcelVisibleRows(120);
                           }}
-                          className={`px-3 py-1 rounded-lg text-xs border ${
+                          className={`px-3 py-1 rounded-t text-xs border cursor-pointer ${
                             activeSheetIdx === idx
-                              ? "bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]"
-                              : "bg-[var(--card)] border-[var(--border)]"
+                              ? "bg-white text-[#15803d] font-bold border-[#d1d5db] border-b-2 border-b-[#16a34a]"
+                              : "bg-[#e5e7eb] text-[#4b5563] border-[#d1d5db] hover:bg-white/70"
                           }`}
                         >
                           {s.name}
@@ -5222,37 +5450,6 @@ export default function App() {
                       ))}
                     </div>
                   )}
-                  <div className="flex-1 overflow-auto rounded-lg border border-[var(--border)] bg-[var(--card)]">
-                    <table className="w-full border-collapse text-xs">
-                      <tbody>
-                        {(excelSheets[activeSheetIdx]?.rows || []).slice(0, excelVisibleRows).map((row, rIdx) => (
-                          <tr
-                            key={rIdx}
-                            className={rIdx === 0 ? "bg-[var(--secondary)] font-semibold" : "border-t border-[var(--border)]"}
-                          >
-                            {row.map((cell, cIdx) => (
-                              <td
-                                key={cIdx}
-                                className="px-2.5 py-1.5 border-r border-[var(--border)] whitespace-nowrap max-w-[260px] truncate"
-                              >
-                                {cell}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                    {(excelSheets[activeSheetIdx]?.rows.length || 0) > excelVisibleRows && (
-                      <div className="p-3 text-center border-t border-[var(--border)]">
-                        <button
-                          onClick={() => setExcelVisibleRows((v) => v + 150)}
-                          className="px-4 py-1.5 rounded-lg bg-[var(--secondary)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] text-xs font-medium transition"
-                        >
-                          Mostrar más filas ({excelVisibleRows} de {excelSheets[activeSheetIdx]?.rows.length})
-                        </button>
-                      </div>
-                    )}
-                  </div>
                 </div>
               ) : previewAtt.content_type.startsWith("image/") ||
                 /\.(png|jpe?g|gif|webp|bmp)$/i.test(previewAtt.filename) ? (
@@ -5571,6 +5768,45 @@ export default function App() {
             className="w-full py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition disabled:opacity-60"
           >
             {updatingApp ? "Instalando y reiniciando..." : "Actualizar y reiniciar ahora"}
+          </button>
+        </div>
+      )}
+
+      {pendingSend && (
+        <div
+          style={{
+            background: "#1a1405",
+            border: "2px solid #facc15",
+            boxShadow: "0 0 22px rgba(250,204,21,0.38)",
+          }}
+          className="fixed top-14 left-1/2 -translate-x-1/2 z-[95] w-[92vw] max-w-lg rounded-xl p-3 flex items-center justify-between gap-3 text-white"
+        >
+          <div className="flex-1 min-w-0">
+            <div className="font-bold text-xs sm:text-sm flex items-center gap-2 truncate">
+              <span style={{ color: "#facc15" }}>📤</span>
+              <span className="truncate">Enviando correo a {pendingSend.req.to}...</span>
+              <span style={{ color: "#facc15" }} className="font-mono shrink-0">
+                ({pendingSend.secondsLeft}s)
+              </span>
+            </div>
+            <div className="w-full h-1.5 rounded-full bg-white/15 mt-2 overflow-hidden">
+              <div
+                style={{
+                  width: `${(pendingSend.secondsLeft / 5) * 100}%`,
+                  background: "#facc15",
+                  boxShadow: "0 0 8px #facc15",
+                }}
+                className="h-full rounded-full transition-all duration-1000 linear"
+              />
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={cancelPendingSend}
+            style={{ background: "#ef4444" }}
+            className="px-3.5 py-2 rounded-lg text-white font-bold text-xs shrink-0 flex items-center gap-1.5 shadow cursor-pointer hover:brightness-110"
+          >
+            ✕ Cancelar envío
           </button>
         </div>
       )}
