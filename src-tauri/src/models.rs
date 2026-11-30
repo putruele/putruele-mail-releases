@@ -44,6 +44,42 @@ pub struct AccountConfig {
     pub chat_allowed_domains: String,
     #[serde(default)]
     pub chat_allowed_emails: String,
+    #[serde(default)]
+    pub rules: Vec<MailRule>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MailRule {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_rule_scope")]
+    pub scope: String, // "incoming" | "outgoing" | "both"
+    #[serde(default)]
+    pub from_contains: String,
+    #[serde(default)]
+    pub to_contains: String,
+    #[serde(default)]
+    pub subject_contains: String,
+    #[serde(default)]
+    pub has_attachments: bool,
+    #[serde(default)]
+    pub label_id: String,
+    #[serde(default)]
+    pub mark_read: bool,
+    #[serde(default)]
+    pub star: bool,
+    #[serde(default)]
+    pub archive: bool,
+    #[serde(default)]
+    pub delete_msg: bool,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuotaInfo {
+    pub used_kb: u64,
+    pub limit_kb: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,6 +95,7 @@ fn default_sync_limit() -> usize { 100 }
 fn default_true() -> bool { true }
 fn default_att_mode() -> String { "on_demand".to_string() }
 fn default_chat_domains() -> String { "putruele.com.ar".to_string() }
+fn default_rule_scope() -> String { "incoming".to_string() }
 fn default_supabase_url() -> String { "https://tztlgmwmllhjhhzengrp.supabase.co".to_string() }
 fn default_supabase_anon_key() -> String {
     "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR6dGxnbXdtbGxoamhoemVuZ3JwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYwNDM0NDUsImV4cCI6MjExMTYxOTQ0NX0.EVjPHEHVVAIypxZagN3SzXTbF1V5s5H78jB60682lHI".to_string()
@@ -95,6 +132,7 @@ impl Default for AccountConfig {
             supabase_anon_key: default_supabase_anon_key(),
             chat_allowed_domains: "putruele.com.ar".to_string(),
             chat_allowed_emails: String::new(),
+            rules: Vec::new(),
         }
     }
 }

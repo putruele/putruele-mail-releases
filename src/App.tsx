@@ -17,6 +17,7 @@ import {
   fetchAttachmentData,
   fetchEmailDetail,
   getConfig,
+  getGmailQuota,
   getGoogleCalendar,
   getGoogleContacts,
   getGoogleTasks,
@@ -31,6 +32,7 @@ import {
   loadLocalContacts,
   moveEmailToLabel,
   openAttachmentWithOs,
+  openGoogleCalendarWindow,
   openGoogleChatWindow,
   openPathInOs,
   prefetchAttachmentIfNeeded,
@@ -56,10 +58,34 @@ import type {
   ContactInfo,
   EmailRecord,
   LabelInfo,
+  MailRule,
+  QuotaInfo,
   TaskItemInfo,
 } from "./types";
 import { PutrueleChat, SUPABASE_CHAT_SQL } from "./components/PutrueleChat";
 import { SignatureSettings } from "./components/SignatureSettings";
+import { MailRulesSettings } from "./components/MailRulesSettings";
+
+const APP_VERSION = "0.1.5";
+
+function formatLocalDateTime(ts: number, fallback: string, full = false): string {
+  if (!ts || ts <= 0) return fallback;
+  const d = new Date(ts * 1000);
+  if (Number.isNaN(d.getTime())) return fallback;
+  const timeStr = d.toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false });
+  if (full) {
+    const dateStr = d.toLocaleDateString("es-AR", { day: "2-digit", month: "short", year: "numeric" });
+    return `${dateStr}, ${timeStr}`;
+  }
+  const now = new Date();
+  const isToday =
+    d.getDate() === now.getDate() &&
+    d.getMonth() === now.getMonth() &&
+    d.getFullYear() === now.getFullYear();
+  if (isToday) return timeStr;
+  const shortDate = d.toLocaleDateString("es-AR", { day: "2-digit", month: "short" });
+  return `${shortDate} ${timeStr}`;
+}
 
 const COLOR_THEMES: Record<string, Record<string, string>> = {
   "gmail-dark": {
@@ -600,10 +626,12 @@ export default function App() {
 
   // Modals & Drawers
   const [showSettings, setShowSettings] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<"gmail" | "smtp" | "sync" | "signatures" | "chat">("gmail");
+  const [settingsTab, setSettingsTab] = useState<"gmail" | "smtp" | "sync" | "signatures" | "chat" | "rules">("gmail");
   const [settingsUnlocked, setSettingsUnlocked] = useState(false);
   const [settingsPinInput, setSettingsPinInput] = useState("");
   const [settingsPinError, setSettingsPinError] = useState("");
+  const [gmailQuota, setGmailQuota] = useState<QuotaInfo | null>(null);
+  const [rulePrefill, setRulePrefill] = useState<Partial<MailRule> | null>(null);
   const [appTab, setAppTab] = useState<"mail" | "chat">("mail");
   const [chatUnreadCount, setChatUnreadCount] = useState(0);
   const [contactGroups, setContactGroups] = useState<ContactGroupInfo[]>([]);
@@ -1112,6 +1140,49 @@ export default function App() {
     }
   }
 
+  async function applyRulesToIncoming(targetMails: EmailRecord[], rulesOverride?: MailRule[]) {
+    const activeRules = (rulesOverride || config.rules || []).filter(
+      (r) => r.enabled && (r.scope === "incoming" || r.scope === "both")
+    );
+    if (!isTauri() || activeRules.length === 0 || targetMails.length === 0) return;
+    let applied = 0;
+    for (const m of targetMails) {
+      const fromAll = `${m.from_name} ${m.from_email}`.toLowerCase();
+      const toAll = (m.to_email || "").toLowerCase();
+      const subj = (m.subject || "").toLowerCase();
+      const hasAtt = m.has_attachments || (m.attachments && m.attachments.length > 0);
+      for (const r of activeRules) {
+        const fromOk = !r.from_contains.trim() || fromAll.includes(r.from_contains.trim().toLowerCase());
+        const toOk = !r.to_contains.trim() || toAll.includes(r.to_contains.trim().toLowerCase());
+        const subjOk = !r.subject_contains.trim() || subj.includes(r.subject_contains.trim().toLowerCase());
+        const attOk = !r.has_attachments || hasAtt;
+        if (!fromOk || !toOk || !subjOk || !attOk) continue;
+        applied += 1;
+        if (r.mark_read && m.unread) {
+          setUnread("inbox", m.uid, false).catch(() => {});
+          setEmails((prev) => prev.map((x) => (x.uid === m.uid ? { ...x, unread: false } : x)));
+        }
+        if (r.star && !m.starred) {
+          setStarred("inbox", m.uid, true).catch(() => {});
+          setEmails((prev) => prev.map((x) => (x.uid === m.uid ? { ...x, starred: true } : x)));
+        }
+        if (r.label_id) {
+          moveEmailToLabel("inbox", m.uid, r.label_id).catch(() => {});
+        }
+        if (r.delete_msg) {
+          deleteEmailsBatch("inbox", [m.uid]).catch(() => {});
+          setEmails((prev) => prev.filter((x) => x.uid !== m.uid));
+        } else if (r.archive) {
+          archiveEmailsBatch("inbox", [m.uid]).catch(() => {});
+          setEmails((prev) => prev.filter((x) => x.uid !== m.uid));
+        }
+      }
+    }
+    if (applied > 0) {
+      getUnreadCounts().then(setUnreadCounts).catch(() => {});
+    }
+  }
+
   useEffect(() => {
     if (!isTauri()) return;
     (async () => {
@@ -1125,6 +1196,7 @@ export default function App() {
           const cached = await loadCachedFolder("inbox");
           if (cached.length > 0) setEmails(cached);
           getUnreadCounts().then(setUnreadCounts).catch(() => {});
+          getGmailQuota().then(setGmailQuota).catch(() => {});
           handleSync("inbox");
           if (!localStorage.getItem("pm_sent_contacts_imported")) {
             importContactsFromSent(200)
@@ -1208,6 +1280,7 @@ export default function App() {
             const freshUnread = res.new_emails.filter((m) => m.unread && !knownInboxUidsRef.current.has(m.uid));
             if (freshUnread.length > 0) {
               notifyNewEmails(freshUnread);
+              applyRulesToIncoming(freshUnread, cfg.rules);
             }
           }
           for (const item of res.new_emails) {
@@ -1373,6 +1446,7 @@ export default function App() {
           );
           if (freshUnread.length > 0) {
             notifyNewEmails(freshUnread);
+            applyRulesToIncoming(freshUnread);
           }
           res.new_emails.forEach((m) => knownInboxUidsRef.current.add(m.uid));
         }
@@ -1388,6 +1462,7 @@ export default function App() {
             });
           return [...brandNew, ...updated];
         });
+        syncLabels().then((lbls) => { if (lbls.length) setLabels(lbls); }).catch(() => {});
         setProgressTask({ label: `Al día (${res.new_emails.length} nuevos)`, pct: 100 });
         return;
       }
@@ -2013,6 +2088,14 @@ export default function App() {
   }
 
   async function openSideApp(app: "calendar" | "contacts" | "tasks") {
+    if (app === "calendar") {
+      if (isTauri()) {
+        openGoogleCalendarWindow().catch((e) => notify(`Error abriendo Google Calendar: ${e}`));
+      } else {
+        window.open("https://calendar.google.com", "_blank");
+      }
+      return;
+    }
     if (sideApp === app) {
       setSideApp(null);
       return;
@@ -2024,7 +2107,6 @@ export default function App() {
         setContacts(await getGoogleContacts());
         loadContactGroups().then(setContactGroups).catch(() => {});
       }
-      if (app === "calendar") setCalendarEvents(await getGoogleCalendar());
       if (app === "tasks") setTasks(await getGoogleTasks());
     } catch (e) {
       console.error(e);
@@ -2624,9 +2706,14 @@ export default function App() {
                   }
                 }}
                 title="Abrir Google Chat (ventana integrada)"
-                className="px-3 py-2.5 rounded-2xl bg-[var(--card)] border border-[var(--border)] hover:border-emerald-500 text-xs font-semibold cursor-pointer transition"
+                className="px-2.5 py-2.5 rounded-2xl bg-[var(--card)] border border-[var(--border)] hover:border-emerald-500 text-xs font-semibold cursor-pointer transition inline-flex items-center gap-1.5"
               >
-                💬 GChat
+                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none">
+                  <path d="M4 5.5A2.5 2.5 0 016.5 3h11A2.5 2.5 0 0120 5.5v7.5a2.5 2.5 0 01-2.5 2.5H8l-4 4V5.5z" fill="#00AC47" />
+                  <path d="M5.5 7.5A2 2 0 017.5 5.5h9a2 2 0 012 2v5a2 2 0 01-2 2h-9a2 2 0 01-2-2v-5z" fill="#38BDF8" opacity="0.35" />
+                  <path d="M9 10.2c.7 1.3 1.8 2 3 2s2.3-.7 3-2" stroke="#ffffff" strokeWidth="1.9" strokeLinecap="round" />
+                </svg>
+                <span>GChat</span>
               </button>
             </div>
           </div>
@@ -2863,6 +2950,32 @@ export default function App() {
               )}
             </nav>
           </div>
+
+          {gmailQuota && gmailQuota.limit_kb > 0 && (() => {
+            const usedGb = gmailQuota.used_kb / (1024 * 1024);
+            const limitGb = gmailQuota.limit_kb / (1024 * 1024);
+            const freeGb = Math.max(0, limitGb - usedGb);
+            const pct = Math.min(100, Math.round((gmailQuota.used_kb / gmailQuota.limit_kb) * 100));
+            return (
+              <div className="mt-auto mx-1 p-2.5 rounded-xl bg-[var(--card)] border border-[var(--border)] text-[11px] space-y-1.5">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-semibold text-[var(--foreground)]">☁️ Espacio Gmail</span>
+                  <span className="font-mono text-[10px] text-[var(--muted-foreground)]">{pct}%</span>
+                </div>
+                <div className="w-full h-1.5 rounded-full bg-[var(--border)] overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all ${
+                      pct >= 90 ? "bg-red-500" : pct >= 75 ? "bg-amber-400" : "bg-cyan-400"
+                    }`}
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+                <div className="text-[10px] text-[var(--muted-foreground)]">
+                  Libre: <strong className="text-[var(--foreground)]">{freeGb.toFixed(1)} GB</strong> de {limitGb.toFixed(0)} GB
+                </div>
+              </div>
+            );
+          })()}
         </aside>
 
         {/* PUTRUELE CHAT (KEEP MOUNTED FOR LIVE NOTIFICATIONS) */}
@@ -3198,12 +3311,31 @@ export default function App() {
                     }}
                     onClick={() => handleOpenMail(m, layoutMode === "gmail")}
                     onDoubleClick={() => handleOpenMail(m, true)}
-                    className={`px-3 ${densityCls} cursor-pointer hover:bg-[var(--secondary)]/60 flex items-center gap-2 ${
-                      m.uid === selectedUid
-                        ? "bg-[var(--primary)]/10"
+                    style={
+                      isImp
+                        ? {
+                            background: activeTheme.includes("light")
+                              ? "linear-gradient(90deg, rgba(234,88,12,0.15) 0%, rgba(234,88,12,0.03) 85%)"
+                              : "linear-gradient(90deg, rgba(251,146,60,0.22) 0%, rgba(251,146,60,0.04) 85%)",
+                            borderLeft: `3px solid ${activeTheme.includes("light") ? "#ea580c" : "#fb923c"}`,
+                            boxShadow: activeTheme.includes("light")
+                              ? undefined
+                              : "inset 3px 0 12px rgba(251,146,60,0.20)",
+                          }
                         : m.unread
-                        ? "bg-[var(--card)]/75 border-l-2 border-l-[var(--primary)]"
-                        : ""
+                        ? {
+                            background: activeTheme.includes("light")
+                              ? "linear-gradient(90deg, rgba(2,132,199,0.14) 0%, rgba(2,132,199,0.03) 85%)"
+                              : "linear-gradient(90deg, rgba(34,211,238,0.20) 0%, rgba(34,211,238,0.04) 85%)",
+                            borderLeft: `3px solid ${activeTheme.includes("light") ? "#0284c7" : "#22d3ee"}`,
+                            boxShadow: activeTheme.includes("light")
+                              ? undefined
+                              : "inset 3px 0 12px rgba(34,211,238,0.20)",
+                          }
+                        : undefined
+                    }
+                    className={`px-3 ${densityCls} cursor-pointer hover:bg-[var(--secondary)]/60 flex items-center gap-2 ${
+                      m.uid === selectedUid ? "ring-1 ring-inset ring-[var(--primary)]/40 bg-[var(--primary)]/10" : ""
                     }`}
                   >
                     <input
@@ -3226,11 +3358,30 @@ export default function App() {
                     </button>
                     <button
                       onClick={(e) => { e.stopPropagation(); toggleImportant(m.uid); }}
-                      title={isImp ? "Quitar marca de Importante" : "Marcar como Importante"}
-                      className={`shrink-0 text-xs font-bold leading-none px-0.5 rounded ${isImp ? "text-amber-400" : "text-[var(--muted-foreground)]/40 hover:text-amber-400"}`}
+                      title={isImp ? "Quitar marcador flúo" : "Marcar correo en Naranja Flúo (persistente)"}
+                      style={
+                        isImp
+                          ? {
+                              color: activeTheme.includes("light") ? "#ea580c" : "#fb923c",
+                              textShadow: activeTheme.includes("light") ? undefined : "0 0 8px #fb923c",
+                            }
+                          : undefined
+                      }
+                      className={`shrink-0 text-xs font-bold leading-none px-0.5 rounded cursor-pointer ${
+                        isImp ? "" : "text-[var(--muted-foreground)]/35 hover:text-orange-400"
+                      }`}
                     >
-                      »
+                      ⚡
                     </button>
+                    {m.unread && (
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{
+                          background: activeTheme.includes("light") ? "#0284c7" : "#22d3ee",
+                          boxShadow: activeTheme.includes("light") ? undefined : "0 0 6px #22d3ee",
+                        }}
+                      />
+                    )}
                     <span
                       className={`shrink-0 truncate ${m.unread ? "font-bold text-[var(--foreground)]" : "font-normal text-[var(--foreground)]/80"}`}
                       style={{ width: senderColWidth }}
@@ -3304,8 +3455,17 @@ export default function App() {
                         📎
                       </span>
                     )}
-                    <span className={`shrink-0 ${m.unread ? "font-bold text-[var(--foreground)]" : "text-[var(--muted-foreground)]"}`}>
-                      {m.date_display}
+                    <span
+                      style={
+                        isImp
+                          ? { color: activeTheme.includes("light") ? "#ea580c" : "#fb923c" }
+                          : m.unread
+                          ? { color: activeTheme.includes("light") ? "#0284c7" : "#22d3ee" }
+                          : undefined
+                      }
+                      className={`shrink-0 ${m.unread || isImp ? "font-bold" : "text-[var(--muted-foreground)]"}`}
+                    >
+                      {formatLocalDateTime(m.timestamp, m.date_display)}
                     </span>
                   </div>
                   </React.Fragment>
@@ -3422,7 +3582,7 @@ export default function App() {
                   </div>
                   <div className="text-xs text-[var(--muted-foreground)] border-b border-[var(--border)] pb-3 space-y-1">
                     <div>
-                      De: <strong className="text-[var(--foreground)]">{selectedMail.from_name}</strong> &lt;{selectedMail.from_email}&gt; • {selectedMail.date_display}
+                      De: <strong className="text-[var(--foreground)]">{selectedMail.from_name}</strong> &lt;{selectedMail.from_email}&gt; • {formatLocalDateTime(selectedMail.timestamp, selectedMail.date_display, true)}
                     </div>
                     {selectedMail.to_email && (
                       <div className="break-words">
@@ -4350,7 +4510,12 @@ export default function App() {
         <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
           <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-5 space-y-4 text-xs">
             <div className="flex justify-between items-center border-b border-[var(--border)] pb-2">
-              <h2 className="text-sm font-semibold">Configuración Híbrida (Gmail IMAP + Allytech SMTP)</h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold">Configuración Híbrida (Gmail IMAP + Allytech SMTP)</h2>
+                <span className="px-2 py-0.5 rounded-full bg-[var(--secondary)] border border-[var(--border)] text-[10px] font-mono text-[var(--muted-foreground)]">
+                  v{APP_VERSION}
+                </span>
+              </div>
               <button
                 onClick={() => {
                   setShowSettings(false);
@@ -4368,6 +4533,7 @@ export default function App() {
               <button onClick={() => setSettingsTab("sync")} className={`pb-2 ${settingsTab === "sync" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>🔒 3. Sincronización IMAP</button>
               <button onClick={() => setSettingsTab("signatures")} className={`pb-2 ${settingsTab === "signatures" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>4. ✍️ Firmas Pro</button>
               <button onClick={() => setSettingsTab("chat")} className={`pb-2 ${settingsTab === "chat" ? "border-b-2 border-emerald-500 text-emerald-400 font-semibold" : ""}`}>🔒 5. 💬 Putruele Chat</button>
+              <button onClick={() => setSettingsTab("rules")} className={`pb-2 ${settingsTab === "rules" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>🔒 6. ⚙️ Reglas</button>
             </div>
 
             {settingsTab !== "signatures" && !settingsUnlocked && (
@@ -4847,6 +5013,22 @@ export default function App() {
               </div>
             )}
 
+            {settingsUnlocked && settingsTab === "rules" && (
+              <MailRulesSettings
+                rules={config.rules || []}
+                labels={labels}
+                prefill={rulePrefill}
+                onChange={(nextRules) => {
+                  setRulePrefill(null);
+                  setConfig({ ...config, rules: nextRules });
+                }}
+                onApplyNow={async (rule) => {
+                  await applyRulesToIncoming(emails, [{ ...rule, enabled: true }]);
+                  notify(`✓ Regla "${rule.name}" aplicada sobre los correos visibles`);
+                }}
+              />
+            )}
+
             <div className="flex justify-between items-center gap-2 pt-2 border-t border-[var(--border)]">
               <button
                 onClick={() => runUpdateCheck(true)}
@@ -4913,6 +5095,21 @@ export default function App() {
           <button onClick={() => { handleArchive(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">📦 Archivar</button>
           <button onClick={() => { handleDelete(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)] text-[var(--error)]">🗑️ Eliminar</button>
           <button onClick={() => { exportEml(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">💾 Guardar (.eml)</button>
+          <button
+            onClick={() => {
+              setRulePrefill({
+                from_contains: ctxMenu.mail.from_email,
+                subject_contains: ctxMenu.mail.subject,
+                scope: !currentLabel && currentFolder === "sent" ? "outgoing" : "incoming",
+              });
+              setSettingsTab("rules");
+              setShowSettings(true);
+              setCtxMenu(null);
+            }}
+            className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]"
+          >
+            ⚙️ Crear regla similar...
+          </button>
         </div>
       )}
 
@@ -5130,7 +5327,7 @@ export default function App() {
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <span className={`w-2 h-2 rounded-full ${config.gmail_email ? "bg-[var(--success)]" : "bg-[var(--warning)]"}`} />
-          <span>{syncing || progressTask || bgStatus || loadingMailDetail ? "Trabajando..." : "Actualizado"} • {config.smtp_host}</span>
+          <span>{syncing || progressTask || bgStatus || loadingMailDetail ? "Trabajando..." : "Actualizado"} • {config.smtp_host} • <strong className="text-[var(--foreground)]">v{APP_VERSION}</strong></span>
         </div>
       </footer>
 

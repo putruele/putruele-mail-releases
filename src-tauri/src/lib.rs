@@ -372,10 +372,35 @@ async fn send_email(req: SendEmailRequest) -> Result<String, String> {
     let _guard = AttachmentPriorityGuard::acquire();
     let cfg = db::load_config()?;
     let raw = smtp_client::send_via_allytech(&cfg, &req).await?;
-    if cfg.save_copy_to_sent && !cfg.gmail_email.is_empty() {
-        let _ = tokio::task::spawn_blocking(move || imap_client::append_to_sent(&cfg, &raw))
-            .await
-            .map_err(|e| e.to_string())?;
+    if !cfg.gmail_email.is_empty() {
+        let outgoing_labels: Vec<String> = cfg
+            .rules
+            .iter()
+            .filter(|r| r.enabled && (r.scope == "outgoing" || r.scope == "both") && !r.label_id.trim().is_empty())
+            .filter(|r| {
+                let to_all = format!("{} {} {}", req.to, req.cc, req.bcc).to_lowercase();
+                let subj = req.subject.to_lowercase();
+                let to_ok = r.to_contains.trim().is_empty() || to_all.contains(&r.to_contains.trim().to_lowercase());
+                let subj_ok = r.subject_contains.trim().is_empty() || subj.contains(&r.subject_contains.trim().to_lowercase());
+                let att_ok = !r.has_attachments || !req.attachments.is_empty();
+                to_ok && subj_ok && att_ok
+            })
+            .map(|r| r.label_id.clone())
+            .collect();
+        let save_sent = cfg.save_copy_to_sent;
+        if save_sent || !outgoing_labels.is_empty() {
+            let cfg_c = cfg.clone();
+            let raw_c = raw.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if save_sent {
+                    let _ = imap_client::append_to_sent(&cfg_c, &raw_c);
+                }
+                for lbl in outgoing_labels {
+                    let _ = imap_client::append_to_label(&cfg_c, &lbl, &raw_c);
+                }
+            })
+            .await;
+        }
     }
     // Auto-save any new recipients to local contacts cache
     let existing = db::load_contacts_cache().unwrap_or_default();
@@ -528,6 +553,37 @@ async fn open_google_chat_window(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn open_google_calendar_window(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    if let Some(win) = app.get_webview_window("google_calendar") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+    let url: tauri::Url = "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fcalendar.google.com%2F"
+        .parse()
+        .map_err(|e| format!("{e}"))?;
+    tauri::WebviewWindowBuilder::new(&app, "google_calendar", tauri::WebviewUrl::External(url))
+        .title("Google Calendar — Putruele Mail")
+        .inner_size(1150.0, 780.0)
+        .center()
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_gmail_quota() -> Result<models::QuotaInfo, String> {
+    tokio::task::spawn_blocking(move || {
+        let cfg = db::load_config()?;
+        imap_client::fetch_imap_quota(&cfg)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn get_google_calendar() -> Result<Vec<CalendarEventInfo>, String> {
     let mut cfg = db::load_config()?;
     let _ = oauth::refresh_access_token(&mut cfg).await;
@@ -600,6 +656,8 @@ pub fn run() {
             save_contact_group,
             delete_contact_group,
             open_google_chat_window,
+            open_google_calendar_window,
+            get_gmail_quota,
             get_google_calendar,
             get_google_tasks,
             get_user_avatar

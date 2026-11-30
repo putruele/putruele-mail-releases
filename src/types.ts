@@ -27,6 +27,28 @@ export interface AccountConfig {
   supabase_anon_key?: string;
   chat_allowed_domains?: string;
   chat_allowed_emails?: string;
+  rules?: MailRule[];
+}
+
+export interface MailRule {
+  id: string;
+  name: string;
+  scope: "incoming" | "outgoing" | "both";
+  from_contains: string;
+  to_contains: string;
+  subject_contains: string;
+  has_attachments: boolean;
+  label_id: string;
+  mark_read: boolean;
+  star: boolean;
+  archive: boolean;
+  delete_msg: boolean;
+  enabled: boolean;
+}
+
+export interface QuotaInfo {
+  used_kb: number;
+  limit_kb: number;
 }
 
 export interface SignatureItem {

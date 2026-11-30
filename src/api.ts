@@ -228,6 +228,15 @@ export async function prefetchAttachmentIfNeeded(
   return invoke("prefetch_attachment_if_needed", { folder, uid, filename });
 }
 
+export async function getGmailQuota(): Promise<import("./types").QuotaInfo> {
+  return invoke("get_gmail_quota");
+}
+
+export async function openGoogleCalendarWindow(): Promise<void> {
+  return invoke("open_google_calendar_window");
+}
+
+
 
 
 

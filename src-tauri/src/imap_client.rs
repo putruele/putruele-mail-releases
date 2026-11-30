@@ -1073,3 +1073,44 @@ pub fn extract_contacts_from_sent(
     let _ = session.logout();
     Ok(map.into_values().collect())
 }
+
+pub fn fetch_imap_quota(cfg: &AccountConfig) -> Result<crate::models::QuotaInfo, String> {
+    let mut session = connect_imap(cfg)?;
+    let raw = session
+        .run_command_and_read_response("GETQUOTAROOT \"INBOX\"")
+        .map_err(|e| format!("Error consultando cuota IMAP: {e}"))?;
+    let _ = session.logout();
+    let text = String::from_utf8_lossy(&raw);
+    let upper = text.to_uppercase();
+    if let Some(pos) = upper.find("STORAGE") {
+        let rest = &text[pos + "STORAGE".len()..];
+        let nums: Vec<u64> = rest
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse::<u64>().ok())
+            .take(2)
+            .collect();
+        if nums.len() >= 2 {
+            return Ok(crate::models::QuotaInfo {
+                used_kb: nums[0],
+                limit_kb: nums[1],
+            });
+        }
+    }
+    Err("El servidor no informó la cuota de almacenamiento".to_string())
+}
+
+pub fn append_to_label(
+    cfg: &AccountConfig,
+    label_folder: &str,
+    raw_rfc822: &[u8],
+) -> Result<(), String> {
+    let mut session = connect_imap(cfg)?;
+    let resolved = resolve_imap_folder(&mut session, label_folder)?;
+    session
+        .append_with_flags(&resolved, raw_rfc822, &[imap::types::Flag::Seen])
+        .map_err(|e| format!("No se pudo etiquetar en '{resolved}': {e}"))?;
+    let _ = session.logout();
+    Ok(())
+}
+
