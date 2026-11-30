@@ -515,7 +515,7 @@ async fn open_google_chat_window(app: tauri::AppHandle) -> Result<(), String> {
         let _ = win.set_focus();
         return Ok(());
     }
-    let url: tauri::Url = "https://chat.google.com"
+    let url: tauri::Url = "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fchat.google.com%2F"
         .parse()
         .map_err(|e| format!("{e}"))?;
     tauri::WebviewWindowBuilder::new(&app, "google_chat", tauri::WebviewUrl::External(url))

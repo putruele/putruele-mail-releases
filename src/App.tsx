@@ -196,9 +196,9 @@ export default function App() {
     oauth_refresh_token: "",
     smtp_host: "mail.putruele.com.ar",
     smtp_port: 465,
-    smtp_email: "juan@putruele.com.ar",
+    smtp_email: "",
     smtp_password: "",
-    smtp_display_name: "Putruele Hnos",
+    smtp_display_name: "",
     save_copy_to_sent: true,
     sync_days: 90,
     sync_limit: 100,
@@ -608,6 +608,8 @@ export default function App() {
   const [chatUnreadCount, setChatUnreadCount] = useState(0);
   const [contactGroups, setContactGroups] = useState<ContactGroupInfo[]>([]);
   const [editingGroup, setEditingGroup] = useState<ContactGroupInfo | null>(null);
+  const [editingGroupText, setEditingGroupText] = useState("");
+  const [groupSuggestOpen, setGroupSuggestOpen] = useState(false);
   const [smtpTestMsg, setSmtpTestMsg] = useState("");
   const [imapTestMsg, setImapTestMsg] = useState("");
   const [syncing, setSyncing] = useState(false);
@@ -3418,8 +3420,15 @@ export default function App() {
                       </button>
                     </div>
                   </div>
-                  <div className="text-xs text-[var(--muted-foreground)] border-b border-[var(--border)] pb-3">
-                    De: <strong className="text-[var(--foreground)]">{selectedMail.from_name}</strong> &lt;{selectedMail.from_email}&gt; • {selectedMail.date_display}
+                  <div className="text-xs text-[var(--muted-foreground)] border-b border-[var(--border)] pb-3 space-y-1">
+                    <div>
+                      De: <strong className="text-[var(--foreground)]">{selectedMail.from_name}</strong> &lt;{selectedMail.from_email}&gt; • {selectedMail.date_display}
+                    </div>
+                    {selectedMail.to_email && (
+                      <div className="break-words">
+                        Para: <span className="text-[var(--foreground)]">{selectedMail.to_email}</span>
+                      </div>
+                    )}
                   </div>
                   {(() => {
                     const cacheKey = `${currentLabel || currentFolder}:${selectedMail.uid}`;
@@ -3662,14 +3671,16 @@ export default function App() {
                     </span>
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
                         setEditingGroup({
                           id: `local_${Date.now()}`,
                           name: "",
                           emails: [],
                           source: "local",
-                        })
-                      }
+                        });
+                        setEditingGroupText("");
+                        setGroupSuggestOpen(false);
+                      }}
                       className="px-2 py-0.5 rounded bg-[var(--primary)]/20 text-[var(--primary)] text-[11px] font-semibold cursor-pointer"
                     >
                       + Nuevo grupo
@@ -3677,32 +3688,82 @@ export default function App() {
                   </div>
 
                   {editingGroup && (
-                    <div className="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--primary)]/50 space-y-2">
+                    <div className="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--primary)]/50 space-y-2 relative">
                       <input
                         value={editingGroup.name}
                         onChange={(e) => setEditingGroup({ ...editingGroup, name: e.target.value })}
                         placeholder="Nombre del grupo (ej: Hortalizas)"
                         className="w-full px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)] text-xs"
                       />
-                      <textarea
-                        value={editingGroup.emails.join("; ")}
-                        onChange={(e) =>
-                          setEditingGroup({
-                            ...editingGroup,
-                            emails: e.target.value
-                              .split(/[;,\n]+/)
-                              .map((s) => s.trim().toLowerCase())
-                              .filter(Boolean),
-                          })
-                        }
-                        rows={3}
-                        placeholder="Correos separados por ; o Enter..."
-                        className="w-full px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)] text-xs"
-                      />
+                      <div className="relative">
+                        <textarea
+                          value={editingGroupText}
+                          onChange={(e) => {
+                            setEditingGroupText(e.target.value);
+                            setGroupSuggestOpen(true);
+                          }}
+                          onBlur={() => setTimeout(() => setGroupSuggestOpen(false), 180)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") setGroupSuggestOpen(false);
+                          }}
+                          rows={3}
+                          placeholder="Escribí nombre o correo (ej: juan)..."
+                          className="w-full px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)] text-xs focus:outline-none"
+                        />
+                        {groupSuggestOpen && (() => {
+                          const lastSeg = editingGroupText.split(/[;,\n]/).pop() || "";
+                          const spaceAfterEmail = lastSeg.match(/^\s*([^@\s]+@[^@\s]+\.[^@\s]+)\s+(.*)$/i);
+                          const token = spaceAfterEmail
+                            ? spaceAfterEmail[2].trim().toLowerCase()
+                            : lastSeg.trim().toLowerCase();
+                          const matches = !token
+                            ? spaceAfterEmail
+                              ? contacts.slice(0, 6)
+                              : []
+                            : contacts
+                                .filter(
+                                  (c) =>
+                                    c.name.toLowerCase().includes(token) ||
+                                    c.email.toLowerCase().includes(token)
+                                )
+                                .slice(0, 6);
+                          if (matches.length === 0) return null;
+                          return (
+                            <div className="absolute left-0 right-0 top-full mt-1 z-[80] bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-1 max-h-44 overflow-y-auto">
+                              {matches.map((c) => (
+                                <button
+                                  key={c.email}
+                                  type="button"
+                                  onMouseDown={(e) => {
+                                    e.preventDefault();
+                                    const parts = editingGroupText.split(/[;,\n]/);
+                                    const prevLast = parts.pop() || "";
+                                    const existing = parts.map((p) => p.trim()).filter(Boolean);
+                                    const sp = prevLast.match(/^\s*([^@\s]+@[^@\s]+\.[^@\s]+)\s+(.*)$/i);
+                                    if (sp) existing.push(sp[1].trim());
+                                    const prefix = existing.join("; ");
+                                    setEditingGroupText(
+                                      prefix ? `${prefix}; ${c.email}; ` : `${c.email}; `
+                                    );
+                                    setGroupSuggestOpen(false);
+                                  }}
+                                  className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)] flex items-center justify-between gap-2 text-xs cursor-pointer"
+                                >
+                                  <span className="font-semibold truncate">{c.name}</span>
+                                  <span className="text-[var(--muted-foreground)] truncate">{c.email}</span>
+                                </button>
+                              ))}
+                            </div>
+                          );
+                        })()}
+                      </div>
                       <div className="flex justify-end gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setEditingGroup(null)}
+                          onClick={() => {
+                            setEditingGroup(null);
+                            setEditingGroupText("");
+                          }}
                           className="px-2 py-1 rounded border border-[var(--border)] text-[11px] cursor-pointer"
                         >
                           Cancelar
@@ -3711,9 +3772,18 @@ export default function App() {
                           type="button"
                           onClick={async () => {
                             if (!editingGroup.name.trim()) return notify("Ingresá un nombre para el grupo");
+                            const parsedEmails = Array.from(
+                              new Set(
+                                editingGroupText
+                                  .split(/[;,\s\n]+/)
+                                  .map((s) => s.trim().toLowerCase())
+                                  .filter((s) => s.includes("@"))
+                              )
+                            );
                             const clean: ContactGroupInfo = {
                               ...editingGroup,
                               name: editingGroup.name.trim(),
+                              emails: parsedEmails,
                             };
                             if (isTauri()) {
                               setContactGroups(await saveContactGroup(clean));
@@ -3724,7 +3794,8 @@ export default function App() {
                               ]);
                             }
                             setEditingGroup(null);
-                            notify(`✓ Grupo "${clean.name}" guardado`);
+                            setEditingGroupText("");
+                            notify(`✓ Grupo "${clean.name}" guardado (${parsedEmails.length} contactos)`);
                           }}
                           className="px-2.5 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] text-[11px] font-semibold cursor-pointer"
                         >
@@ -3761,7 +3832,11 @@ export default function App() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => setEditingGroup(g)}
+                          onClick={() => {
+                            setEditingGroup(g);
+                            setEditingGroupText(g.emails.length ? `${g.emails.join("; ")}; ` : "");
+                            setGroupSuggestOpen(false);
+                          }}
                           className="px-1.5 py-1 border border-[var(--border)] rounded hover:border-[var(--primary)] cursor-pointer"
                           title="Editar grupo"
                         >
@@ -3877,6 +3952,42 @@ export default function App() {
                     placeholder="Escribí nombre o correo..."
                     className="flex-1 bg-transparent focus:outline-none text-sm min-w-0"
                   />
+                  {composeTo
+                    .split(/[;,\s]+/)
+                    .filter((s) => s.includes("@")).length >= 2 && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const emailsList = Array.from(
+                          new Set(
+                            `${composeTo};${composeCc}`
+                              .split(/[;,\s]+/)
+                              .map((s) => s.trim().toLowerCase())
+                              .filter((s) => s.includes("@"))
+                          )
+                        );
+                        if (emailsList.length < 2) return;
+                        const name = window.prompt("Nombre para guardar este grupo (ej: Hortalizas):");
+                        if (!name || !name.trim()) return;
+                        const clean: ContactGroupInfo = {
+                          id: `local_${Date.now()}`,
+                          name: name.trim(),
+                          emails: emailsList,
+                          source: "local",
+                        };
+                        if (isTauri()) {
+                          setContactGroups(await saveContactGroup(clean));
+                        } else {
+                          setContactGroups((prev) => [clean, ...prev]);
+                        }
+                        notify(`✓ Grupo "${clean.name}" guardado con ${emailsList.length} contactos`);
+                      }}
+                      title="Guardar estos destinatarios como grupo"
+                      className="shrink-0 px-2 py-0.5 rounded bg-[var(--primary)]/20 text-[var(--primary)] hover:bg-[var(--primary)]/30 text-[11px] font-semibold cursor-pointer"
+                    >
+                      👥+ Grupo
+                    </button>
+                  )}
                   <button type="button" onClick={() => setShowCc(!showCc)} className="shrink-0 hover:text-[var(--foreground)]">CC</button>
                   <button type="button" onClick={() => setShowBcc(!showBcc)} className="shrink-0 hover:text-[var(--foreground)]">CCO</button>
                   {activeRecipientField === "to" && getContactSuggestions(composeTo).length > 0 && (
