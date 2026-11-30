@@ -430,7 +430,11 @@ pub fn fetch_emails(
         }
     }
 
-    if cfg.sync_days > 0 {
+    let is_standard_folder = matches!(
+        folder.to_lowercase().as_str(),
+        "inbox" | "sent" | "drafts" | "trash" | "spam" | "archive" | "all"
+    );
+    if is_standard_folder && cfg.sync_days > 0 {
         let cutoff = chrono::Utc::now().timestamp() - (cfg.sync_days as i64) * 86400;
         records.retain(|r| r.timestamp == 0 || r.timestamp >= cutoff);
     }

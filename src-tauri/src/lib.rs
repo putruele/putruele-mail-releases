@@ -233,6 +233,68 @@ fn open_attachment_with_os(filename: String, base64_data: String) -> Result<(), 
     Ok(())
 }
 
+#[derive(serde::Serialize)]
+struct DragFileResult {
+    file_path: String,
+    icon_path: String,
+}
+
+fn ensure_drag_dir_and_icon() -> Result<(std::path::PathBuf, String), String> {
+    let mut dir = std::env::temp_dir();
+    dir.push("putruele_drag");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("No se pudo crear carpeta temporal: {e}"))?;
+    let icon_path = dir.join("_drag_icon.png");
+    if !icon_path.exists() {
+        let icon_bytes = include_bytes!("../icons/32x32.png");
+        let _ = std::fs::write(&icon_path, icon_bytes);
+    }
+    Ok((dir, icon_path.to_string_lossy().to_string()))
+}
+
+#[tauri::command]
+fn prepare_attachment_drag_file(folder: String, uid: u32, filename: String) -> Result<DragFileResult, String> {
+    use base64::Engine;
+    let att = if let Some(cached) = db::load_cached_attachment(&folder, uid, &filename) {
+        cached
+    } else {
+        let _guard = AttachmentPriorityGuard::acquire();
+        let cfg = db::load_config()?;
+        let src = if folder == "inbox" { "INBOX" } else { folder.as_str() };
+        let fetched = imap_client::fetch_attachment_data(&cfg, src, uid, &filename)?;
+        let _ = db::save_cached_attachment(&folder, uid, &fetched);
+        fetched
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&att.base64_data)
+        .map_err(|e| format!("Error decodificando adjunto: {e}"))?;
+    let (dir, icon_path) = ensure_drag_dir_and_icon()?;
+    let safe_name = std::path::Path::new(&att.filename)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("adjunto");
+    let dest = dir.join(safe_name);
+    std::fs::write(&dest, &bytes).map_err(|e| format!("No se pudo preparar archivo: {e}"))?;
+    Ok(DragFileResult {
+        file_path: dest.to_string_lossy().to_string(),
+        icon_path,
+    })
+}
+
+#[tauri::command]
+fn prepare_email_drag_file(filename: String, html_content: String) -> Result<DragFileResult, String> {
+    let (dir, icon_path) = ensure_drag_dir_and_icon()?;
+    let safe_name = std::path::Path::new(&filename)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("correo.html");
+    let dest = dir.join(safe_name);
+    std::fs::write(&dest, html_content.as_bytes()).map_err(|e| format!("No se pudo preparar correo: {e}"))?;
+    Ok(DragFileResult {
+        file_path: dest.to_string_lossy().to_string(),
+        icon_path,
+    })
+}
+
 #[tauri::command]
 fn open_path_in_os(path: String, reveal_in_folder: bool) -> Result<(), String> {
     #[cfg(target_os = "windows")]
@@ -634,10 +696,14 @@ async fn fetch_ics_events(url: String) -> Result<Vec<models::IcsEventInfo>, Stri
         } else if in_event {
             if let Some(rest) = line.strip_prefix("UID:") {
                 uid = rest.trim().to_string();
-            } else if let Some(rest) = line.strip_prefix("SUMMARY:") {
-                summary = rest.trim().replace("\\,", ",").replace("\\n", " ");
-            } else if let Some(rest) = line.strip_prefix("LOCATION:") {
-                location = rest.trim().replace("\\,", ",");
+            } else if line.starts_with("SUMMARY") {
+                if let Some((_, rest)) = line.split_once(':') {
+                    summary = rest.trim().replace("\\,", ",").replace("\\n", " ").replace("\\;", ";");
+                }
+            } else if line.starts_with("LOCATION") {
+                if let Some((_, rest)) = line.split_once(':') {
+                    location = rest.trim().replace("\\,", ",").replace("\\;", ";");
+                }
             } else if line.starts_with("DTSTART") {
                 if let Some((_, val)) = line.split_once(':') {
                     start_ts = parse_ics_timestamp(val);
@@ -713,6 +779,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_drag::init())
         .invoke_handler(tauri::generate_handler![
             get_config,
             save_config,
@@ -728,6 +795,8 @@ pub fn run() {
             prefetch_attachment_if_needed,
             save_attachment_to_downloads,
             open_attachment_with_os,
+            prepare_attachment_drag_file,
+            prepare_email_drag_file,
             open_path_in_os,
             sync_labels,
             create_gmail_label,

@@ -88,6 +88,26 @@ export async function openPathInOs(
   return invoke("open_path_in_os", { path, revealInFolder });
 }
 
+export interface DragFileResult {
+  file_path: string;
+  icon_path: string;
+}
+
+export async function prepareAttachmentDragFile(
+  folder: string,
+  uid: number,
+  filename: string
+): Promise<DragFileResult> {
+  return invoke("prepare_attachment_drag_file", { folder, uid, filename });
+}
+
+export async function prepareEmailDragFile(
+  filename: string,
+  htmlContent: string
+): Promise<DragFileResult> {
+  return invoke("prepare_email_drag_file", { filename, htmlContent });
+}
+
 export async function syncLabels(): Promise<LabelInfo[]> {
   return invoke("sync_labels");
 }

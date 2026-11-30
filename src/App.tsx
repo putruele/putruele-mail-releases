@@ -3,6 +3,7 @@ import * as XLSX from "xlsx";
 import { open as openExternalUrl } from "@tauri-apps/plugin-shell";
 import { check as checkAppUpdate } from "@tauri-apps/plugin-updater";
 import { relaunch as relaunchApp } from "@tauri-apps/plugin-process";
+import { startDrag } from "@crabnebula/tauri-plugin-drag";
 import {
   addLocalContact,
   archiveEmail,
@@ -37,6 +38,8 @@ import {
   openGoogleChatWindow,
   openPathInOs,
   prefetchAttachmentIfNeeded,
+  prepareAttachmentDragFile,
+  prepareEmailDragFile,
   renameGmailLabel,
   saveAttachmentToDownloads,
   saveConfig,
@@ -67,7 +70,7 @@ import { PutrueleChat, SUPABASE_CHAT_SQL } from "./components/PutrueleChat";
 import { SignatureSettings } from "./components/SignatureSettings";
 import { MailRulesSettings } from "./components/MailRulesSettings";
 
-const APP_VERSION = "0.1.6";
+const APP_VERSION = "0.1.7";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -1256,7 +1259,7 @@ export default function App() {
         const nowSec = Math.floor(Date.now() / 1000);
         for (const ev of events) {
           const diffMin = Math.round((ev.start_ts - nowSec) / 60);
-          if (diffMin >= -2 && diffMin <= 15 && !notifiedIcsRef.current.has(ev.uid)) {
+          if (diffMin >= -5 && diffMin <= 15 && !notifiedIcsRef.current.has(ev.uid)) {
             notifiedIcsRef.current.add(ev.uid);
             const whenTxt = diffMin <= 0 ? "Ahora" : `en ${diffMin} min`;
             playNewMailSound();
@@ -1269,7 +1272,7 @@ export default function App() {
       }
     };
     const t = setTimeout(checkIcs, 5000);
-    const iv = setInterval(checkIcs, 120000);
+    const iv = setInterval(checkIcs, 60000);
     return () => {
       clearTimeout(t);
       clearInterval(iv);
@@ -1976,6 +1979,130 @@ export default function App() {
     setComposeFiles(files);
   }
 
+  async function handleForwardSelected() {
+    if (selectedUids.length === 0) return;
+    const targets = emails.filter((m) => selectedUids.includes(m.uid));
+    if (targets.length === 0) return;
+    if (targets.length === 1) {
+      await handleForwardAsAttachment(targets[0]);
+      return;
+    }
+    const folder = currentLabel || currentFolder;
+    const files: { filename: string; content_base64: string; content_type: string; size: number }[] = [];
+    const summaryLines: string[] = [];
+    if (isTauri()) {
+      setProgressTask({ label: `Preparando ${targets.length} correos para reenviar...`, pct: 20 });
+    }
+    try {
+      for (let idx = 0; idx < targets.length; idx++) {
+        let mail = targets[idx];
+        if (isTauri() && !fullLoadedRef.current.has(`${folder}:${mail.uid}`) && !mail.body_html) {
+          try {
+            mail = await fetchEmailDetail(folder, mail.uid);
+          } catch {
+            // fallback to cached fields
+          }
+        }
+        const safeHtmlBody = mail.body_html
+          ? sanitizeEmailHtml(mail.body_html)
+          : `<pre style="font-family:sans-serif;white-space:pre-wrap;">${textToBasicHtml(mail.body_text || mail.snippet || "")}</pre>`;
+        const attListHtml =
+          mail.attachments && mail.attachments.length > 0
+            ? `<div style="font-size:12px;color:#4b5563;margin-top:4px;"><strong>Adjuntos originales:</strong> ${mail.attachments.map((a) => a.filename).join(", ")}</div>`
+            : "";
+        const docHtml = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${mail.subject}</title></head><body style="font-family:Segoe UI,Arial,sans-serif;padding:24px;color:#111827;"><div style="border-bottom:1px solid #d1d5db;padding-bottom:12px;margin-bottom:16px;"><h2 style="margin:0 0 8px 0;">${mail.subject}</h2><div style="font-size:13px;color:#4b5563;"><strong>De:</strong> ${mail.from_name} &lt;${mail.from_email}&gt;<br><strong>Para:</strong> ${mail.to_email}<br><strong>Fecha:</strong> ${mail.date_display}</div>${attListHtml}</div>${safeHtmlBody}</body></html>`;
+        const bytes = new TextEncoder().encode(docHtml);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        const b64 = btoa(bin);
+        const safeName = `Correo_${idx + 1}_${(mail.subject || "adjunto").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 32)}.html`;
+        files.push({
+          filename: safeName,
+          content_base64: b64,
+          content_type: "text/html",
+          size: bytes.length,
+        });
+        summaryLines.push(`${idx + 1}. ${mail.subject} (${mail.from_name || mail.from_email})`);
+        if (isTauri() && mail.attachments && mail.attachments.length > 0) {
+          for (const att of mail.attachments) {
+            if (att.is_dangerous) continue;
+            try {
+              const data = await fetchAttachmentData(folder, mail.uid, att.filename);
+              files.push({
+                filename: data.filename,
+                content_base64: data.base64_data,
+                content_type: data.content_type || "application/octet-stream",
+                size: data.size_bytes,
+              });
+            } catch {
+              // continue with remaining attachments
+            }
+          }
+        }
+        if (isTauri()) {
+          setProgressTask({
+            label: `Preparando ${idx + 1}/${targets.length} correos...`,
+            pct: Math.round(((idx + 1) / targets.length) * 90),
+          });
+        }
+      }
+      openNewCompose(
+        "",
+        `Fwd: ${targets.length} correos reenviados`,
+        `\nAdjunto los ${targets.length} correos seleccionados:\n${summaryLines.join("\n")}`
+      );
+      setComposeFiles(files);
+    } finally {
+      if (isTauri()) setProgressTask(null);
+    }
+  }
+
+  const nativeDragRef = useRef<{
+    x: number;
+    y: number;
+    started: boolean;
+    ready: { file_path: string; icon_path: string } | null;
+  } | null>(null);
+  const suppressDragClickRef = useRef(false);
+
+  function startNativeDragPrep(
+    e: React.PointerEvent,
+    loader: () => Promise<{ file_path: string; icon_path: string }>
+  ) {
+    if (!isTauri() || e.button !== 0) return;
+    const state = {
+      x: e.clientX,
+      y: e.clientY,
+      started: false,
+      ready: null as { file_path: string; icon_path: string } | null,
+    };
+    nativeDragRef.current = state;
+    loader()
+      .then((res) => {
+        if (nativeDragRef.current === state) {
+          state.ready = res;
+        }
+      })
+      .catch(() => {});
+  }
+
+  function handleNativeDragMove(e: React.PointerEvent) {
+    const state = nativeDragRef.current;
+    if (!state || state.started || e.buttons !== 1) return;
+    if (Math.hypot(e.clientX - state.x, e.clientY - state.y) <= 6) return;
+    if (!state.ready) return;
+    state.started = true;
+    suppressDragClickRef.current = true;
+    startDrag({
+      item: [state.ready.file_path],
+      icon: state.ready.icon_path,
+    }).catch((err) => notify(`No se pudo iniciar arrastre: ${err}`));
+  }
+
+  function endNativeDrag() {
+    nativeDragRef.current = null;
+  }
+
   async function attachEmailToCompose(mail: EmailRecord) {
     const folder = currentLabel || currentFolder;
     let fullMail = mail;
@@ -2059,13 +2186,20 @@ export default function App() {
   }
 
   async function handleMoveToLabel(uid: number, labelId: string) {
-    setEmails((prev) => prev.filter((x) => x.uid !== uid));
     if (isTauri()) {
       setProgressTask({ label: `Moviendo correo a "${labelId}"...`, pct: 60 });
-      await moveEmailToLabel(currentLabel || currentFolder, uid, labelId).catch((e) =>
-        notify(`Error moviendo: ${e}`)
-      );
+      try {
+        await moveEmailToLabel(currentLabel || currentFolder, uid, labelId);
+        setEmails((prev) => prev.filter((x) => x.uid !== uid));
+        syncFolder(labelId, config.sync_limit ?? 100).catch(() => {});
+      } catch (e: any) {
+        notify(`Error moviendo a "${labelId}": ${e}`);
+        setProgressTask(null);
+        return;
+      }
       setTimeout(() => setProgressTask(null), 800);
+    } else {
+      setEmails((prev) => prev.filter((x) => x.uid !== uid));
     }
     notify(`✓ Movido a "${labelId}" en Gmail`);
   }
@@ -3187,7 +3321,7 @@ export default function App() {
               )}
 
               <button
-                onClick={() => handleSync()}
+                onClick={() => handleSync(currentLabel || currentFolder, config.sync_limit ?? 100)}
                 className="px-2.5 py-1 rounded hover:bg-[var(--secondary)] font-medium"
                 title="Sincronizar carpeta"
               >
@@ -3199,6 +3333,13 @@ export default function App() {
                   <span className="px-2 py-0.5 rounded-full bg-[var(--primary)]/20 text-[var(--primary)] font-semibold">
                     {selectedUids.length} sel.
                   </span>
+                  <button
+                    onClick={handleForwardSelected}
+                    className="px-2 py-1 rounded hover:bg-[var(--secondary)] font-medium text-[var(--primary)]"
+                    title="Agrupar y reenviar los correos seleccionados"
+                  >
+                    📎 Reenviar ({selectedUids.length})
+                  </button>
                   <button onClick={() => handleBulkAction("archive")} className="px-2 py-1 rounded hover:bg-[var(--secondary)]">📦 Archivar</button>
                   <button onClick={() => handleBulkAction("delete")} className="px-2 py-1 rounded hover:bg-[var(--secondary)] text-[var(--error)]">🗑️ Eliminar</button>
                   <button onClick={() => handleBulkAction("read")} className="px-2 py-1 rounded hover:bg-[var(--secondary)]">✉️ Leído</button>
@@ -3715,6 +3856,23 @@ export default function App() {
                       >
                         💾 Guardar (.eml)
                       </button>
+                      <span
+                        onPointerDown={(e) => {
+                          const safeHtmlBody = selectedMail.body_html
+                            ? sanitizeEmailHtml(selectedMail.body_html)
+                            : `<pre style="font-family:sans-serif;white-space:pre-wrap;">${textToBasicHtml(selectedMail.body_text || selectedMail.snippet || "")}</pre>`;
+                          const docHtml = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${selectedMail.subject}</title></head><body style="font-family:Segoe UI,Arial,sans-serif;padding:24px;color:#111827;"><div style="border-bottom:1px solid #d1d5db;padding-bottom:12px;margin-bottom:16px;"><h2 style="margin:0 0 8px 0;">${selectedMail.subject}</h2><div style="font-size:13px;color:#4b5563;"><strong>De:</strong> ${selectedMail.from_name} &lt;${selectedMail.from_email}&gt;<br><strong>Para:</strong> ${selectedMail.to_email}<br><strong>Fecha:</strong> ${formatLocalDateTime(selectedMail.timestamp, selectedMail.date_display, true)}</div></div>${safeHtmlBody}</body></html>`;
+                          const safeName = `${(selectedMail.subject || "correo").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 48)}.html`;
+                          startNativeDragPrep(e, () => prepareEmailDragFile(safeName, docHtml));
+                        }}
+                        onPointerMove={handleNativeDragMove}
+                        onPointerUp={endNativeDrag}
+                        onPointerCancel={endNativeDrag}
+                        className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] hover:bg-[var(--secondary)] text-xs transition cursor-grab active:cursor-grabbing select-none"
+                        title="Mantené apretado y arrastrá hacia el Escritorio o una carpeta de Windows"
+                      >
+                        📤 Arrastrar al Escritorio
+                      </span>
                     </div>
                   </div>
                   <div className="text-xs text-[var(--muted-foreground)] border-b border-[var(--border)] pb-3 space-y-1">
@@ -3779,7 +3937,21 @@ export default function App() {
                             key={a.filename}
                             type="button"
                             disabled={hardBlocked || previewLoading}
+                            onPointerDown={(e) => {
+                              if (hardBlocked) return;
+                              const folder = currentLabel || currentFolder;
+                              startNativeDragPrep(e, () =>
+                                prepareAttachmentDragFile(folder, selectedMail.uid, a.filename)
+                              );
+                            }}
+                            onPointerMove={handleNativeDragMove}
+                            onPointerUp={endNativeDrag}
+                            onPointerCancel={endNativeDrag}
                             onClick={() => {
+                              if (suppressDragClickRef.current) {
+                                suppressDragClickRef.current = false;
+                                return;
+                              }
                               if (hardBlocked) return;
                               if (isMacro) {
                                 const ok = window.confirm(
@@ -3789,7 +3961,7 @@ export default function App() {
                               }
                               handlePreviewAttachment(selectedMail, a.filename);
                             }}
-                            className={`px-3 py-1.5 rounded-lg border text-xs transition ${
+                            className={`px-3 py-1.5 rounded-lg border text-xs transition select-none ${
                               hardBlocked
                                 ? "border-red-500 text-red-400 bg-red-500/10 cursor-not-allowed"
                                 : isMacro
@@ -3801,7 +3973,7 @@ export default function App() {
                                 ? "Adjunto bloqueado por seguridad"
                                 : isMacro
                                 ? "Contiene macros: click para abrir bajo tu responsabilidad"
-                                : "Click para previsualizar o descargar"
+                                : "Click para previsualizar, o arrastrá hacia el Escritorio"
                             }
                           >
                             {hardBlocked
@@ -5010,12 +5182,49 @@ export default function App() {
                   <label className="block text-[var(--muted-foreground)] mb-1">
                     📅 Recordatorios de Google Calendar (Dirección secreta .ics, sin OAuth)
                   </label>
-                  <input
-                    value={config.calendar_ics_url || ""}
-                    onChange={(e) => setConfig({ ...config, calendar_ics_url: e.target.value })}
-                    placeholder="https://calendar.google.com/calendar/ical/.../basic.ics"
-                    className="w-full px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
-                  />
+                  <div className="flex gap-2">
+                    <input
+                      value={config.calendar_ics_url || ""}
+                      onChange={(e) => setConfig({ ...config, calendar_ics_url: e.target.value })}
+                      placeholder="https://calendar.google.com/calendar/ical/.../basic.ics"
+                      className="flex-1 px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const url = (config.calendar_ics_url || "").trim();
+                        if (!url) {
+                          notify("Pegá primero la dirección secreta .ics");
+                          return;
+                        }
+                        if (!isTauri()) {
+                          notify("La prueba .ics funciona en la app de Windows");
+                          return;
+                        }
+                        try {
+                          const evs = await fetchIcsEvents(url);
+                          if (evs.length === 0) {
+                            notify("📅 Conexión OK, pero no hay eventos próximos en las próximas 48 hs");
+                          } else {
+                            const nextEv = evs[0];
+                            const when = new Date(nextEv.start_ts * 1000).toLocaleString("es-AR", {
+                              day: "2-digit",
+                              month: "2-digit",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            });
+                            notify(`📅 ${evs.length} evento(s) próximos. Próximo: "${nextEv.summary}" (${when})`);
+                            sendNativeNotification("📅 Prueba de Calendario OK", `Próximo: ${nextEv.summary} (${when})`).catch(() => {});
+                          }
+                        } catch (e: any) {
+                          notify(`Error probando .ics: ${e}`);
+                        }
+                      }}
+                      className="px-3 py-2 rounded bg-[var(--secondary)] hover:bg-[var(--secondary)]/80 border border-[var(--border)] text-xs font-medium whitespace-nowrap"
+                    >
+                      🧪 Probar calendario .ics
+                    </button>
+                  </div>
                   <div className="text-[10px] text-[var(--muted-foreground)] mt-1">
                     En Google Calendar Web → Configuración de tu calendario → Integrar calendario → Dirección secreta en formato iCal. Te avisa 15 min antes en Windows.
                   </div>
