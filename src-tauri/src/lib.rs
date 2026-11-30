@@ -347,7 +347,52 @@ async fn send_email(req: SendEmailRequest) -> Result<String, String> {
             .await
             .map_err(|e| e.to_string())?;
     }
+    // Auto-save any new recipients to local contacts cache
+    let existing = db::load_contacts_cache().unwrap_or_default();
+    let existing_emails: std::collections::HashSet<String> = existing
+        .iter()
+        .map(|c| c.email.trim().to_lowercase())
+        .collect();
+    for field in [&req.to, &req.cc, &req.bcc] {
+        for part in field.split([',', ';']) {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let (name, email) = if let (Some(a), Some(b)) = (trimmed.find('<'), trimmed.rfind('>')) {
+                (
+                    trimmed[..a].trim().trim_matches('"').to_string(),
+                    trimmed[a + 1..b].trim().to_lowercase(),
+                )
+            } else {
+                (String::new(), trimmed.to_lowercase())
+            };
+            if email.contains('@') && !existing_emails.contains(&email) {
+                let display = if name.is_empty() {
+                    email.split('@').next().unwrap_or(&email).to_string()
+                } else {
+                    name
+                };
+                let _ = db::upsert_contact(&ContactInfo {
+                    name: display,
+                    email,
+                    role: "Enviado".to_string(),
+                });
+            }
+        }
+    }
     Ok("Correo enviado por Allytech SMTP".to_string())
+}
+
+#[tauri::command]
+fn send_native_notification(app: tauri::AppHandle, title: String, body: String) -> Result<(), String> {
+    use tauri_plugin_notification::NotificationExt;
+    app.notification()
+        .builder()
+        .title(&title)
+        .body(&body)
+        .show()
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -443,6 +488,7 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             get_config,
             save_config,
@@ -471,6 +517,7 @@ pub fn run() {
             set_unread_batch,
             set_starred,
             send_email,
+            send_native_notification,
             google_oauth_login,
             load_local_contacts,
             add_local_contact,

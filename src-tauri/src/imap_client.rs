@@ -518,7 +518,7 @@ fn parse_fetched_message(msg: &imap::types::Fetch, folder: &str) -> Option<Email
         subject,
         snippet,
         body_text,
-        body_html,
+        body_html: String::new(),
         date_display,
         timestamp: ts,
         unread,

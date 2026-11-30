@@ -196,3 +196,8 @@ export async function getUserAvatar(): Promise<string | null> {
   return invoke("get_user_avatar");
 }
 
+export async function sendNativeNotification(title: string, body: string): Promise<void> {
+  return invoke("send_native_notification", { title, body });
+}
+
+

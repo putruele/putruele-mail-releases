@@ -34,6 +34,7 @@ import {
   saveAttachmentToDownloads,
   saveConfig,
   sendEmail,
+  sendNativeNotification,
   setStarred,
   setUnread,
   setUnreadBatch,
@@ -294,12 +295,14 @@ export default function App() {
     setTimeout(() => {
       setNewMailAlert((cur) => (cur?.uid === latest.uid ? null : cur));
     }, 9000);
-    if ("Notification" in window) {
-      const title =
-        freshUnread.length === 1
-          ? `Nuevo correo de ${latest.from_name || latest.from_email}`
-          : `${freshUnread.length} correos nuevos`;
-      const body = latest.subject || "(Sin asunto)";
+    const title =
+      freshUnread.length === 1
+        ? `Nuevo correo de ${latest.from_name || latest.from_email}`
+        : `${freshUnread.length} correos nuevos`;
+    const body = latest.subject || "(Sin asunto)";
+    if (isTauri()) {
+      sendNativeNotification(title, body).catch(() => {});
+    } else if ("Notification" in window) {
       if (Notification.permission === "granted") {
         try {
           new Notification(title, { body });
@@ -371,12 +374,16 @@ export default function App() {
     }
   });
   const [showHiddenLabels, setShowHiddenLabels] = useState(false);
-  const [composeRect, setComposeRect] = useState<{ x: number; y: number; w: number; h: number }>(() => ({
-    x: Math.max(20, window.innerWidth - 580),
-    y: Math.max(20, window.innerHeight - 540),
-    w: 540,
-    h: 500,
-  }));
+  const [composeRect, setComposeRect] = useState<{ x: number; y: number; w: number; h: number }>(() => {
+    const w = Math.min(640, Math.max(460, window.innerWidth - 80));
+    const h = Math.min(560, Math.max(440, window.innerHeight - 100));
+    return {
+      x: Math.max(20, Math.round((window.innerWidth - w) / 2)),
+      y: Math.max(20, Math.round((window.innerHeight - h) / 2)),
+      w,
+      h,
+    };
+  });
   const splitContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -742,12 +749,22 @@ export default function App() {
     setComposeBcc("");
     setShowCc(false);
     setShowBcc(false);
+    setActiveRecipientField(null);
     setComposeSubject(subject);
     setComposeBody(body);
     setComposeBodyHtml(body ? textToBasicHtml(body) : "");
     composeSeedRef.current += 1;
     setComposeSeed(composeSeedRef.current);
     setComposeFiles([]);
+    const w = Math.min(640, Math.max(460, window.innerWidth - 80));
+    const h = Math.min(560, Math.max(440, window.innerHeight - 100));
+    setComposeRect({
+      x: Math.max(20, Math.round((window.innerWidth - w) / 2)),
+      y: Math.max(20, Math.round((window.innerHeight - h) / 2)),
+      w,
+      h,
+    });
+    setComposeMax(false);
     setComposeMin(false);
     setComposeOpen(true);
   }
@@ -892,6 +909,8 @@ export default function App() {
           el.style.removeProperty("color");
           el.style.removeProperty("background-color");
           el.style.removeProperty("background");
+          el.removeAttribute("color");
+          el.removeAttribute("bgcolor");
         }
       });
       return doc.body.innerHTML;
@@ -1883,6 +1902,7 @@ export default function App() {
         });
       }
       setProgressTask({ label: "Guardando copia en [Gmail]/Enviados...", pct: 100 });
+      loadLocalContacts().then(setContacts).catch(() => {});
       discardActiveDraft();
       notify("✓ Enviado por Allytech SMTP y guardado en [Gmail]/Enviados");
     } catch (e: any) {
@@ -1983,25 +2003,55 @@ export default function App() {
               style={{ animation: "splashGlow 2s ease-in-out infinite" }}
             />
             {initialSyncState ? (
-              <div className="relative w-28 h-28 flex items-center justify-center">
-                <svg className="w-28 h-28 -rotate-90" viewBox="0 0 100 100">
-                  <circle cx="50" cy="50" r="42" stroke="var(--border)" strokeWidth="7" fill="none" />
+              <div className="relative w-36 h-36 flex items-center justify-center">
+                {/* Pulsing outer halo */}
+                <div
+                  className="absolute inset-0 rounded-full border-2 border-[var(--primary)]/30"
+                  style={{ animation: "syncPulseRing 2.2s ease-in-out infinite" }}
+                />
+                {/* Rotating orbital arc */}
+                <div
+                  className="absolute inset-1 rounded-full border-2 border-transparent border-t-sky-400 border-r-purple-400/70"
+                  style={{ animation: "syncOrbit 1.8s linear infinite" }}
+                />
+                {/* Progress ring */}
+                <svg className="w-32 h-32 -rotate-90" viewBox="0 0 100 100">
+                  <circle cx="50" cy="50" r="42" stroke="var(--border)" strokeWidth="6" fill="none" />
                   <circle
                     cx="50"
                     cy="50"
                     r="42"
-                    stroke="var(--primary)"
-                    strokeWidth="7"
+                    stroke="url(#syncGrad)"
+                    strokeWidth="6"
                     fill="none"
                     strokeLinecap="round"
                     strokeDasharray={264}
                     strokeDashoffset={264 - (264 * initialSyncState.pct) / 100}
                     className="transition-all duration-500"
                   />
+                  <defs>
+                    <linearGradient id="syncGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stopColor="#3b82f6" />
+                      <stop offset="50%" stopColor="#a855f7" />
+                      <stop offset="100%" stopColor="#22c55e" />
+                    </linearGradient>
+                  </defs>
                 </svg>
-                <span className="absolute text-lg font-bold font-mono text-[var(--foreground)]">
-                  {initialSyncState.pct}%
-                </span>
+                {/* Floating envelope + percentage */}
+                <div
+                  className="absolute flex flex-col items-center justify-center"
+                  style={{ animation: "syncFloat 2.4s ease-in-out infinite" }}
+                >
+                  <svg className="w-7 h-7 mb-0.5 drop-shadow" viewBox="0 0 24 24" fill="none">
+                    <path d="M2 6.5V18a2 2 0 002 2h3V11.5L2 7.8V6.5z" fill="#4285F4" />
+                    <path d="M22 6.5V18a2 2 0 01-2 2h-3V11.5l5-3.7V6.5z" fill="#34A853" />
+                    <path d="M17 11.5V20h-10v-8.5l5 3.7 5-3.7z" fill="#FBBC05" opacity="0.28" />
+                    <path d="M22 6.5L12 13.8 2 6.5A2 2 0 014 4h.5L12 9.5 19.5 4H20a2 2 0 012 2.5z" fill="#EA4335" />
+                  </svg>
+                  <span className="text-base font-bold font-mono text-[var(--foreground)]">
+                    {initialSyncState.pct}%
+                  </span>
+                </div>
               </div>
             ) : (
               <div
@@ -2017,7 +2067,7 @@ export default function App() {
               </div>
             )}
             <div
-              className="text-center space-y-1"
+              className="text-center space-y-1.5"
               style={{ animation: "splashFadeUp 0.6s ease-out 0.2s both" }}
             >
               <div className="text-xl font-bold tracking-tight text-[var(--foreground)]">
@@ -2027,7 +2077,19 @@ export default function App() {
                 {initialSyncState ? initialSyncState.step : `${companyName} • Cliente Corporativo`}
               </div>
             </div>
-            {!initialSyncState && (
+            {initialSyncState ? (
+              <div className="w-60 h-1.5 rounded-full bg-[var(--border)] overflow-hidden relative">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-blue-500 via-purple-500 to-emerald-400 transition-all duration-500 relative overflow-hidden"
+                  style={{ width: `${Math.max(8, initialSyncState.pct)}%` }}
+                >
+                  <div
+                    className="absolute inset-0 w-1/2 bg-gradient-to-r from-transparent via-white/40 to-transparent"
+                    style={{ animation: "syncShimmer 1.3s ease-in-out infinite" }}
+                  />
+                </div>
+              </div>
+            ) : (
               <div
                 className="w-44 h-1 rounded-full bg-[var(--border)] overflow-hidden"
                 style={{ animation: "splashFadeUp 0.5s ease-out 0.35s both" }}
@@ -2438,10 +2500,14 @@ export default function App() {
       <div className="flex-1 flex min-h-0 px-2 pb-2 gap-2 overflow-hidden">
         {/* SIDEBAR */}
         <aside className="w-56 shrink-0 flex flex-col gap-3 py-1 pr-1 overflow-y-auto">
-          <div className="px-1">
+          <div className="px-1 relative z-10">
             <button
-              onClick={() => openNewCompose()}
-              className="inline-flex items-center gap-2.5 px-5 py-3 rounded-2xl bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold text-sm shadow-md"
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                openNewCompose();
+              }}
+              className="inline-flex items-center gap-2.5 px-5 py-3 rounded-2xl bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold text-sm shadow-md cursor-pointer hover:brightness-110 active:scale-[0.98] transition"
             >
               ✏️ <span>Redactar</span>
             </button>
@@ -3261,23 +3327,50 @@ export default function App() {
                   })()}
                   {selectedMail.attachments.length > 0 && (
                     <div className="pt-3 border-t border-[var(--border)] flex flex-wrap gap-2">
-                      {selectedMail.attachments.map((a) => (
-                        <button
-                          key={a.filename}
-                          disabled={a.is_dangerous || previewLoading}
-                          onClick={() => !a.is_dangerous && handlePreviewAttachment(selectedMail, a.filename)}
-                          className={`px-3 py-1.5 rounded-lg border text-xs transition ${
-                            a.is_dangerous
-                              ? "border-red-500 text-red-400 bg-red-500/10 cursor-not-allowed"
-                              : "border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] hover:bg-[var(--secondary)] cursor-pointer"
-                          }`}
-                          title={a.is_dangerous ? "Adjunto bloqueado por seguridad" : "Click para previsualizar o descargar"}
-                        >
-                          {a.is_dangerous
-                            ? `🚫 ${a.filename} (Bloqueado: ${a.danger_reason})`
-                            : `📎 ${a.filename}`}
-                        </button>
-                      ))}
+                      {selectedMail.attachments.map((a) => {
+                        const isMacro =
+                          a.is_dangerous &&
+                          (/\.(xlsm|docm)$/i.test(a.filename) ||
+                            (a.danger_reason || "").toLowerCase().includes("macro"));
+                        const hardBlocked = a.is_dangerous && !isMacro;
+                        return (
+                          <button
+                            key={a.filename}
+                            type="button"
+                            disabled={hardBlocked || previewLoading}
+                            onClick={() => {
+                              if (hardBlocked) return;
+                              if (isMacro) {
+                                const ok = window.confirm(
+                                  `⚠️ Advertencia de seguridad\n\nEl archivo "${a.filename}" contiene macros (.xlsm/.docm), que pueden ejecutar código en tu PC.\n\n¿Deseás abrirlo o descargarlo bajo tu propia responsabilidad?`
+                                );
+                                if (!ok) return;
+                              }
+                              handlePreviewAttachment(selectedMail, a.filename);
+                            }}
+                            className={`px-3 py-1.5 rounded-lg border text-xs transition ${
+                              hardBlocked
+                                ? "border-red-500 text-red-400 bg-red-500/10 cursor-not-allowed"
+                                : isMacro
+                                ? "border-amber-500/70 text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 cursor-pointer"
+                                : "border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] hover:bg-[var(--secondary)] cursor-pointer"
+                            }`}
+                            title={
+                              hardBlocked
+                                ? "Adjunto bloqueado por seguridad"
+                                : isMacro
+                                ? "Contiene macros: click para abrir bajo tu responsabilidad"
+                                : "Click para previsualizar o descargar"
+                            }
+                          >
+                            {hardBlocked
+                              ? `🚫 ${a.filename} (Bloqueado: ${a.danger_reason})`
+                              : isMacro
+                              ? `⚠️ ${a.filename} (Con Macros — abrir bajo tu responsabilidad)`
+                              : `📎 ${a.filename}`}
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -3505,22 +3598,22 @@ export default function App() {
           </div>
           {!composeMin && (
             <div className="flex-1 flex flex-col min-h-0">
-              <div className="px-4 divide-y divide-[var(--border)] text-xs">
+              <div className="px-4 divide-y divide-[var(--border)] text-xs shrink-0 border-b border-[var(--border)]">
                 <div className="py-1.5 text-[var(--muted-foreground)]">De: {config.smtp_email} (Allytech {config.smtp_port})</div>
                 <div className="relative flex items-center gap-2 py-1.5">
-                  <span className="text-[var(--muted-foreground)]">Para</span>
+                  <span className="text-[var(--muted-foreground)] shrink-0">Para</span>
                   <input
                     value={composeTo}
-                    onFocus={() => setActiveRecipientField("to")}
                     onBlur={() => setTimeout(() => setActiveRecipientField((f) => (f === "to" ? null : f)), 180)}
                     onChange={(e) => { setComposeTo(e.target.value); setActiveRecipientField("to"); }}
+                    onKeyDown={(e) => { if (e.key === "Escape") setActiveRecipientField(null); }}
                     placeholder="Escribí nombre o correo..."
-                    className="flex-1 bg-transparent focus:outline-none text-sm"
+                    className="flex-1 bg-transparent focus:outline-none text-sm min-w-0"
                   />
-                  <button onClick={() => setShowCc(!showCc)}>CC</button>
-                  <button onClick={() => setShowBcc(!showBcc)}>CCO</button>
+                  <button type="button" onClick={() => setShowCc(!showCc)} className="shrink-0 hover:text-[var(--foreground)]">CC</button>
+                  <button type="button" onClick={() => setShowBcc(!showBcc)} className="shrink-0 hover:text-[var(--foreground)]">CCO</button>
                   {activeRecipientField === "to" && getContactSuggestions(composeTo).length > 0 && (
-                    <div className="absolute left-0 right-0 top-9 z-50 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-1 max-h-48 overflow-y-auto">
+                    <div className="absolute left-0 right-0 top-9 z-[70] bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-1 max-h-48 overflow-y-auto">
                       {getContactSuggestions(composeTo).map((c) => (
                         <button
                           key={c.email}
@@ -3539,14 +3632,14 @@ export default function App() {
                   <div className="relative">
                     <input
                       value={composeCc}
-                      onFocus={() => setActiveRecipientField("cc")}
                       onBlur={() => setTimeout(() => setActiveRecipientField((f) => (f === "cc" ? null : f)), 180)}
                       onChange={(e) => { setComposeCc(e.target.value); setActiveRecipientField("cc"); }}
+                      onKeyDown={(e) => { if (e.key === "Escape") setActiveRecipientField(null); }}
                       placeholder="CC"
                       className="w-full py-1.5 bg-transparent focus:outline-none"
                     />
                     {activeRecipientField === "cc" && getContactSuggestions(composeCc).length > 0 && (
-                      <div className="absolute left-0 right-0 top-8 z-50 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-1 max-h-48 overflow-y-auto">
+                      <div className="absolute left-0 right-0 top-8 z-[70] bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-1 max-h-48 overflow-y-auto">
                         {getContactSuggestions(composeCc).map((c) => (
                           <button
                             key={c.email}
@@ -3566,14 +3659,14 @@ export default function App() {
                   <div className="relative">
                     <input
                       value={composeBcc}
-                      onFocus={() => setActiveRecipientField("bcc")}
                       onBlur={() => setTimeout(() => setActiveRecipientField((f) => (f === "bcc" ? null : f)), 180)}
                       onChange={(e) => { setComposeBcc(e.target.value); setActiveRecipientField("bcc"); }}
+                      onKeyDown={(e) => { if (e.key === "Escape") setActiveRecipientField(null); }}
                       placeholder="CCO"
                       className="w-full py-1.5 bg-transparent focus:outline-none"
                     />
                     {activeRecipientField === "bcc" && getContactSuggestions(composeBcc).length > 0 && (
-                      <div className="absolute left-0 right-0 top-8 z-50 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-1 max-h-48 overflow-y-auto">
+                      <div className="absolute left-0 right-0 top-8 z-[70] bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-1 max-h-48 overflow-y-auto">
                         {getContactSuggestions(composeBcc).map((c) => (
                           <button
                             key={c.email}
@@ -3589,10 +3682,12 @@ export default function App() {
                     )}
                   </div>
                 )}
-                <input value={composeSubject} onChange={(e) => setComposeSubject(e.target.value)} placeholder="Asunto" className="w-full py-1.5 bg-transparent focus:outline-none text-sm" />
+                <div className="flex items-center min-h-[36px]">
+                  <input value={composeSubject} onChange={(e) => setComposeSubject(e.target.value)} placeholder="Asunto" className="w-full py-1.5 bg-transparent focus:outline-none text-sm" />
+                </div>
               </div>
               {/* Gmail-style Rich Text Formatting Toolbar */}
-              <div className="px-3 py-1.5 border-b border-[var(--border)] bg-[var(--sidebar)]/60 flex items-center gap-1 flex-wrap text-xs">
+              <div className="px-3 py-1.5 shrink-0 border-b border-[var(--border)] bg-[var(--sidebar)]/60 flex items-center gap-1 flex-wrap text-xs">
                 <select
                   title="Tipografía"
                   defaultValue="Arial, sans-serif"
@@ -4305,6 +4400,52 @@ export default function App() {
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
+                {(previewAtt.content_type.startsWith("image/") ||
+                  /\.(png|jpe?g|gif|webp|bmp)$/i.test(previewAtt.filename) ||
+                  previewAtt.content_type.startsWith("text/") ||
+                  /\.(txt|csv|json|xml|log)$/i.test(previewAtt.filename)) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const isImg =
+                        previewAtt.content_type.startsWith("image/") ||
+                        /\.(png|jpe?g|gif|webp|bmp)$/i.test(previewAtt.filename);
+                      const iframe = document.createElement("iframe");
+                      iframe.style.position = "fixed";
+                      iframe.style.right = "0";
+                      iframe.style.bottom = "0";
+                      iframe.style.width = "0";
+                      iframe.style.height = "0";
+                      iframe.style.border = "0";
+                      document.body.appendChild(iframe);
+                      const doc = iframe.contentWindow?.document;
+                      if (!doc) return;
+                      doc.open();
+                      if (isImg) {
+                        doc.write(
+                          `<!doctype html><html><head><title>${previewAtt.filename}</title><style>@page{margin:10mm;}body{margin:0;display:flex;justify-content:center;align-items:center;min-height:95vh;background:#fff;}img{max-width:100%;max-height:95vh;object-fit:contain;}</style></head><body><img src="data:${previewAtt.content_type};base64,${previewAtt.base64_data}" /></body></html>`
+                        );
+                      } else {
+                        const escaped = atob(previewAtt.base64_data)
+                          .replace(/&/g, "&amp;")
+                          .replace(/</g, "&lt;")
+                          .replace(/>/g, "&gt;");
+                        doc.write(
+                          `<!doctype html><html><head><title>${previewAtt.filename}</title><style>@page{margin:12mm;}body{font-family:monospace;font-size:12px;white-space:pre-wrap;color:#111;background:#fff;}</style></head><body>${escaped}</body></html>`
+                        );
+                      }
+                      doc.close();
+                      setTimeout(() => {
+                        iframe.contentWindow?.focus();
+                        iframe.contentWindow?.print();
+                        setTimeout(() => iframe.remove(), 1500);
+                      }, 250);
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-[var(--border)] hover:border-[var(--primary)] text-xs font-medium cursor-pointer"
+                  >
+                    🖨️ Imprimir
+                  </button>
+                )}
                 {isTauri() && (
                   <button
                     onClick={() => openAttachmentWithOs(previewAtt.filename, previewAtt.base64_data).catch((e) => notify(`Error: ${e}`))}
