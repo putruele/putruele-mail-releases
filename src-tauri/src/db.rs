@@ -1,0 +1,215 @@
+use crate::models::{AccountConfig, ContactInfo, EmailRecord, LabelInfo};
+use rusqlite::{params, Connection};
+use std::path::PathBuf;
+
+pub fn db_path() -> PathBuf {
+    let mut dir = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+    dir.push("PutrueleMail");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.push("putruele_mail.db");
+    dir
+}
+
+pub fn init_db() -> Result<Connection, String> {
+    let conn = Connection::open(db_path()).map_err(|e| format!("Error abriendo SQLite: {e}"))?;
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS config (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            json TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS emails (
+            uid INTEGER NOT NULL,
+            folder TEXT NOT NULL,
+            json TEXT NOT NULL,
+            timestamp INTEGER NOT NULL,
+            PRIMARY KEY (uid, folder)
+        );
+        CREATE TABLE IF NOT EXISTS labels (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            color TEXT NOT NULL,
+            synced INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE IF NOT EXISTS contacts (
+            email TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'Local'
+        );
+        ",
+    )
+    .map_err(|e| format!("Error creando tablas SQLite: {e}"))?;
+    Ok(conn)
+}
+
+pub fn load_config() -> Result<AccountConfig, String> {
+    let conn = init_db()?;
+    let mut stmt = conn
+        .prepare("SELECT json FROM config WHERE id = 1")
+        .map_err(|e| e.to_string())?;
+    let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+    if let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let json: String = row.get(0).map_err(|e| e.to_string())?;
+        serde_json::from_str(&json).map_err(|e| e.to_string())
+    } else {
+        Ok(AccountConfig::default())
+    }
+}
+
+pub fn save_config(cfg: &AccountConfig) -> Result<(), String> {
+    let conn = init_db()?;
+    let json = serde_json::to_string(cfg).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO config (id, json) VALUES (1, ?1)
+         ON CONFLICT(id) DO UPDATE SET json = excluded.json",
+        params![json],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn save_emails_cache(folder: &str, items: &[EmailRecord]) -> Result<(), String> {
+    let mut conn = init_db()?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM emails WHERE folder = ?1", params![folder])
+        .map_err(|e| e.to_string())?;
+    for item in items {
+        let json = serde_json::to_string(item).map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT OR REPLACE INTO emails (uid, folder, json, timestamp) VALUES (?1, ?2, ?3, ?4)",
+            params![item.uid, folder, json, item.timestamp],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn upsert_single_email_cache(folder: &str, item: &EmailRecord) -> Result<(), String> {
+    let conn = init_db()?;
+    let json = serde_json::to_string(item).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT OR REPLACE INTO emails (uid, folder, json, timestamp) VALUES (?1, ?2, ?3, ?4)",
+        params![item.uid, folder, json, item.timestamp],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn delete_emails_from_cache(folder: &str, uids: &[u32]) -> Result<(), String> {
+    if uids.is_empty() {
+        return Ok(());
+    }
+    let mut conn = init_db()?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for &uid in uids {
+        tx.execute(
+            "DELETE FROM emails WHERE folder = ?1 AND uid = ?2",
+            params![folder, uid],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn load_emails_cache(folder: &str) -> Result<Vec<EmailRecord>, String> {
+    let conn = init_db()?;
+    let mut stmt = conn
+        .prepare("SELECT json FROM emails WHERE folder = ?1 ORDER BY timestamp DESC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![folder], |row| row.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows {
+        if let Ok(j) = r {
+            if let Ok(rec) = serde_json::from_str::<EmailRecord>(&j) {
+                out.push(rec);
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn save_labels_cache(items: &[LabelInfo]) -> Result<(), String> {
+    let mut conn = init_db()?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM labels", []).map_err(|e| e.to_string())?;
+    for l in items {
+        tx.execute(
+            "INSERT INTO labels (id, name, color, synced) VALUES (?1, ?2, ?3, ?4)",
+            params![l.id, l.name, l.color, if l.synced { 1 } else { 0 }],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn save_contacts_cache(items: &[ContactInfo]) -> Result<(), String> {
+    let mut conn = init_db()?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for c in items {
+        let email = c.email.trim().to_lowercase();
+        if email.is_empty() {
+            continue;
+        }
+        tx.execute(
+            "INSERT INTO contacts (email, name, role) VALUES (?1, ?2, ?3)
+             ON CONFLICT(email) DO UPDATE SET name = excluded.name",
+            params![email, c.name, c.role],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn upsert_contact(c: &ContactInfo) -> Result<(), String> {
+    save_contacts_cache(std::slice::from_ref(c))
+}
+
+pub fn load_contacts_cache() -> Result<Vec<ContactInfo>, String> {
+    let conn = init_db()?;
+    let mut stmt = conn
+        .prepare("SELECT name, email, role FROM contacts ORDER BY name ASC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(ContactInfo {
+                name: row.get(0)?,
+                email: row.get(1)?,
+                role: row.get(2)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows {
+        if let Ok(c) = r {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
+pub fn get_unread_counts() -> Result<std::collections::HashMap<String, usize>, String> {
+    let conn = init_db()?;
+    let mut stmt = conn
+        .prepare("SELECT folder, json FROM emails")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+        .map_err(|e| e.to_string())?;
+    let mut counts = std::collections::HashMap::new();
+    for r in rows {
+        if let Ok((folder, json)) = r {
+            if let Ok(rec) = serde_json::from_str::<EmailRecord>(&json) {
+                if rec.unread {
+                    *counts.entry(folder).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    Ok(counts)
+}

@@ -1,0 +1,108 @@
+export interface AccountConfig {
+  gmail_email: string;
+  imap_host?: string;
+  imap_port?: number;
+  auth_mode: "oauth2" | "app_password";
+  app_password: string;
+  oauth_client_id: string;
+  oauth_client_secret: string;
+  oauth_access_token: string;
+  oauth_refresh_token: string;
+  smtp_host: string;
+  smtp_port: number;
+  smtp_email: string;
+  smtp_password: string;
+  smtp_display_name: string;
+  save_copy_to_sent: boolean;
+  sync_days: number;
+  sync_limit?: number;
+  sync_idle?: boolean;
+  background_sync?: boolean;
+  attachment_mode?: string;
+  synced_labels?: string[];
+}
+
+export interface AttachmentMeta {
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  is_dangerous: boolean;
+  danger_reason?: string | null;
+}
+
+export interface EmailRecord {
+  uid: number;
+  folder: string;
+  labels: string[];
+  from_name: string;
+  from_email: string;
+  to_email: string;
+  subject: string;
+  snippet: string;
+  body_text: string;
+  body_html: string;
+  date_display: string;
+  timestamp: number;
+  unread: boolean;
+  starred: boolean;
+  phishing_alert: boolean;
+  phishing_reasons: string[];
+  attachments: AttachmentMeta[];
+  has_attachments?: boolean;
+  checked?: boolean;
+}
+
+export interface AttachmentData {
+  filename: string;
+  content_type: string;
+  base64_data: string;
+  size_bytes: number;
+}
+
+export interface LabelInfo {
+  id: string;
+  name: string;
+  color: string;
+  synced: boolean;
+}
+
+export interface ContactInfo {
+  name: string;
+  email: string;
+  role: string;
+}
+
+export interface CalendarEventInfo {
+  id: string;
+  day: string;
+  time: string;
+  title: string;
+  color: string;
+}
+
+export interface TaskItemInfo {
+  id: string;
+  title: string;
+  done: boolean;
+  due: string;
+}
+
+export interface SendEmailRequest {
+  to: string;
+  cc: string;
+  bcc: string;
+  subject: string;
+  body: string;
+  body_html?: string;
+  attachments: {
+    filename: string;
+    content_base64: string;
+    content_type: string;
+  }[];
+}
+
+export interface IncrementalSyncResult {
+  new_emails: EmailRecord[];
+  updated_flags: { uid: number; unread: boolean; starred: boolean }[];
+  removed_uids: number[];
+}

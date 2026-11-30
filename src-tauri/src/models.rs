@@ -1,0 +1,172 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountConfig {
+    pub gmail_email: String,
+    #[serde(default = "default_imap_host")]
+    pub imap_host: String,
+    #[serde(default = "default_imap_port")]
+    pub imap_port: u16,
+    pub auth_mode: String, // "oauth2" | "app_password"
+    pub app_password: String,
+    pub oauth_client_id: String,
+    pub oauth_client_secret: String,
+    pub oauth_access_token: String,
+    pub oauth_refresh_token: String,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub smtp_email: String,
+    pub smtp_password: String,
+    pub smtp_display_name: String,
+    pub save_copy_to_sent: bool,
+    pub sync_days: u32,
+    #[serde(default = "default_sync_limit")]
+    pub sync_limit: usize,
+    #[serde(default = "default_true")]
+    pub sync_idle: bool,
+    #[serde(default = "default_true")]
+    pub background_sync: bool,
+    #[serde(default = "default_att_mode")]
+    pub attachment_mode: String,
+    #[serde(default)]
+    pub synced_labels: Vec<String>,
+}
+
+fn default_imap_host() -> String { "imap.gmail.com".to_string() }
+fn default_imap_port() -> u16 { 993 }
+fn default_sync_limit() -> usize { 100 }
+fn default_true() -> bool { true }
+fn default_att_mode() -> String { "on_demand".to_string() }
+
+impl Default for AccountConfig {
+    fn default() -> Self {
+        Self {
+            gmail_email: String::new(),
+            imap_host: "imap.gmail.com".to_string(),
+            imap_port: 993,
+            auth_mode: "app_password".to_string(),
+            app_password: String::new(),
+            oauth_client_id: String::new(),
+            oauth_client_secret: String::new(),
+            oauth_access_token: String::new(),
+            oauth_refresh_token: String::new(),
+            smtp_host: "mail.putruele.com.ar".to_string(),
+            smtp_port: 465,
+            smtp_email: String::new(),
+            smtp_password: String::new(),
+            smtp_display_name: String::new(),
+            save_copy_to_sent: true,
+            sync_days: 90,
+            sync_limit: 100,
+            sync_idle: true,
+            background_sync: true,
+            attachment_mode: "on_demand".to_string(),
+            synced_labels: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachmentMeta {
+    pub filename: String,
+    pub content_type: String,
+    pub size_bytes: usize,
+    pub is_dangerous: bool,
+    pub danger_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachmentData {
+    pub filename: String,
+    pub content_type: String,
+    pub base64_data: String,
+    pub size_bytes: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmailRecord {
+    pub uid: u32,
+    pub folder: String,
+    pub labels: Vec<String>,
+    pub from_name: String,
+    pub from_email: String,
+    pub to_email: String,
+    pub subject: String,
+    pub snippet: String,
+    pub body_text: String,
+    pub body_html: String,
+    pub date_display: String,
+    pub timestamp: i64,
+    pub unread: bool,
+    pub starred: bool,
+    pub phishing_alert: bool,
+    pub phishing_reasons: Vec<String>,
+    pub attachments: Vec<AttachmentMeta>,
+    #[serde(default)]
+    pub has_attachments: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LabelInfo {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub synced: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContactInfo {
+    pub name: String,
+    pub email: String,
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CalendarEventInfo {
+    pub id: String,
+    pub day: String,
+    pub time: String,
+    pub title: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskItemInfo {
+    pub id: String,
+    pub title: String,
+    pub done: bool,
+    pub due: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendAttachmentInput {
+    pub filename: String,
+    pub content_base64: String,
+    pub content_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendEmailRequest {
+    pub to: String,
+    pub cc: String,
+    pub bcc: String,
+    pub subject: String,
+    pub body: String,
+    #[serde(default)]
+    pub body_html: Option<String>,
+    pub attachments: Vec<SendAttachmentInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmailFlagState {
+    pub uid: u32,
+    pub unread: bool,
+    pub starred: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IncrementalSyncResult {
+    pub new_emails: Vec<EmailRecord>,
+    pub updated_flags: Vec<EmailFlagState>,
+    pub removed_uids: Vec<u32>,
+}

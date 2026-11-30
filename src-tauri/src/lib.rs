@@ -1,0 +1,486 @@
+mod db;
+mod imap_client;
+mod models;
+mod oauth;
+mod smtp_client;
+
+use models::{
+    AccountConfig, AttachmentData, CalendarEventInfo, ContactInfo, EmailRecord, LabelInfo,
+    SendEmailRequest, TaskItemInfo,
+};
+
+#[tauri::command]
+fn get_config() -> Result<AccountConfig, String> {
+    db::load_config()
+}
+
+#[tauri::command]
+fn save_config(config: AccountConfig) -> Result<(), String> {
+    db::save_config(&config)
+}
+
+#[tauri::command]
+async fn test_smtp(config: AccountConfig) -> Result<String, String> {
+    smtp_client::test_smtp(&config).await
+}
+
+#[tauri::command]
+fn test_imap(config: AccountConfig) -> Result<String, String> {
+    let mut sess = imap_client::connect_imap(&config)?;
+    let _ = sess.logout();
+    Ok(format!("Conexión IMAP exitosa con {}", config.gmail_email))
+}
+
+#[tauri::command]
+fn load_cached_folder(folder: String) -> Result<Vec<EmailRecord>, String> {
+    db::load_emails_cache(&folder)
+}
+
+#[tauri::command]
+fn get_unread_counts() -> Result<std::collections::HashMap<String, usize>, String> {
+    db::get_unread_counts()
+}
+
+static ATTACHMENT_PRIORITY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct AttachmentPriorityGuard;
+impl AttachmentPriorityGuard {
+    fn acquire() -> Self {
+        ATTACHMENT_PRIORITY.store(true, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for AttachmentPriorityGuard {
+    fn drop(&mut self) {
+        ATTACHMENT_PRIORITY.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn wait_if_attachment_priority() {
+    let mut waited = 0u32;
+    while ATTACHMENT_PRIORITY.load(std::sync::atomic::Ordering::SeqCst) && waited < 300 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        waited += 1;
+    }
+}
+
+#[tauri::command]
+async fn sync_folder(folder: String, limit: usize) -> Result<Vec<EmailRecord>, String> {
+    tokio::task::spawn_blocking(move || {
+        wait_if_attachment_priority();
+        let cfg = db::load_config()?;
+        let items = match imap_client::fetch_emails(&cfg, &folder, limit) {
+            Ok(list) => list,
+            Err(e) => {
+                if folder == "starred" && e.contains("oculta para IMAP") {
+                    let inbox = db::load_emails_cache("inbox").unwrap_or_default();
+                    return Ok(inbox.into_iter().filter(|m| m.starred).collect());
+                }
+                if (folder == "drafts" || folder == "archived" || folder == "spam") && e.contains("oculta para IMAP") {
+                    return Ok(db::load_emails_cache(&folder).unwrap_or_default());
+                }
+                return Err(e);
+            }
+        };
+        let _ = db::save_emails_cache(&folder, &items);
+        let extracted_contacts: Vec<ContactInfo> = items
+            .iter()
+            .filter(|m| !m.from_email.is_empty() && m.from_email.contains('@'))
+            .map(|m| ContactInfo {
+                name: m.from_name.clone(),
+                email: m.from_email.clone(),
+                role: "Correo reciente".to_string(),
+            })
+            .collect();
+        let _ = db::save_contacts_cache(&extracted_contacts);
+        Ok(items)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn check_new_inbox_emails(
+    known_max_uid: u32,
+    recent_uids: Vec<u32>,
+) -> Result<models::IncrementalSyncResult, String> {
+    check_folder_incremental("inbox".to_string(), known_max_uid, recent_uids).await
+}
+
+#[tauri::command]
+async fn check_folder_incremental(
+    folder: String,
+    known_max_uid: u32,
+    recent_uids: Vec<u32>,
+) -> Result<models::IncrementalSyncResult, String> {
+    tokio::task::spawn_blocking(move || {
+        wait_if_attachment_priority();
+        let cfg = db::load_config()?;
+        let res = imap_client::fetch_folder_incremental(&cfg, &folder, known_max_uid, &recent_uids)?;
+        for rec in &res.new_emails {
+            let _ = db::upsert_single_email_cache(&folder, rec);
+        }
+        if !res.removed_uids.is_empty() {
+            let _ = db::delete_emails_from_cache(&folder, &res.removed_uids);
+        }
+        Ok(res)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn fetch_email_detail(folder: String, uid: u32) -> Result<EmailRecord, String> {
+    tokio::task::spawn_blocking(move || {
+        wait_if_attachment_priority();
+        let cfg = db::load_config()?;
+        let rec = imap_client::fetch_single_email(&cfg, &folder, uid)?;
+        let _ = db::upsert_single_email_cache(&folder, &rec);
+        Ok(rec)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn fetch_attachment_data(
+    folder: String,
+    uid: u32,
+    filename: String,
+) -> Result<AttachmentData, String> {
+    tokio::task::spawn_blocking(move || {
+        let _guard = AttachmentPriorityGuard::acquire();
+        let cfg = db::load_config()?;
+        imap_client::fetch_attachment_data(&cfg, &folder, uid, &filename)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn save_attachment_to_downloads(filename: String, base64_data: String) -> Result<String, String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&base64_data)
+        .map_err(|e| format!("Error decodificando adjunto: {e}"))?;
+    let mut dir = dirs::download_dir()
+        .or_else(dirs::desktop_dir)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let safe_name = std::path::Path::new(&filename)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("adjunto");
+    dir.push(safe_name);
+    std::fs::write(&dir, &bytes).map_err(|e| format!("No se pudo guardar archivo: {e}"))?;
+    Ok(dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn open_attachment_with_os(filename: String, base64_data: String) -> Result<(), String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&base64_data)
+        .map_err(|e| format!("Error decodificando adjunto: {e}"))?;
+    let mut dir = std::env::temp_dir();
+    let safe_name = std::path::Path::new(&filename)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("adjunto");
+    dir.push(safe_name);
+    std::fs::write(&dir, &bytes).map_err(|e| format!("No se pudo escribir archivo temporal: {e}"))?;
+    let path_str = dir.to_string_lossy().to_string();
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &path_str])
+            .spawn()
+            .map_err(|e| format!("No se pudo abrir en Windows: {e}"))?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(&path_str).spawn();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn open_path_in_os(path: String, reveal_in_folder: bool) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        if reveal_in_folder {
+            std::process::Command::new("explorer")
+                .args(["/select,", &path])
+                .spawn()
+                .map_err(|e| format!("No se pudo abrir Explorador: {e}"))?;
+        } else {
+            std::process::Command::new("cmd")
+                .args(["/C", "start", "", &path])
+                .spawn()
+                .map_err(|e| format!("No se pudo abrir archivo: {e}"))?;
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let target = if reveal_in_folder {
+            std::path::Path::new(&path)
+                .parent()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or(path)
+        } else {
+            path
+        };
+        let _ = std::process::Command::new("xdg-open").arg(&target).spawn();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn sync_labels() -> Result<Vec<LabelInfo>, String> {
+    tokio::task::spawn_blocking(move || {
+        let cfg = db::load_config()?;
+        let list = imap_client::list_labels(&cfg)?;
+        let _ = db::save_labels_cache(&list);
+        Ok(list)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn create_gmail_label(name: String) -> Result<(), String> {
+    let cfg = db::load_config()?;
+    imap_client::create_label(&cfg, &name)
+}
+
+#[tauri::command]
+fn rename_gmail_label(old_name: String, new_name: String) -> Result<(), String> {
+    let cfg = db::load_config()?;
+    imap_client::rename_label(&cfg, &old_name, &new_name)
+}
+
+#[tauri::command]
+fn delete_gmail_label(name: String) -> Result<(), String> {
+    let cfg = db::load_config()?;
+    imap_client::delete_label(&cfg, &name)
+}
+
+#[tauri::command]
+fn move_email_to_label(source_folder: String, uid: u32, target_label: String) -> Result<(), String> {
+    let _guard = AttachmentPriorityGuard::acquire();
+    let cfg = db::load_config()?;
+    let src = if source_folder == "inbox" { "INBOX" } else { source_folder.as_str() };
+    imap_client::move_email_to_label(&cfg, src, uid, &target_label)?;
+    let _ = db::delete_emails_from_cache(&source_folder, &[uid]);
+    Ok(())
+}
+
+#[tauri::command]
+fn archive_email(source_folder: String, uid: u32) -> Result<(), String> {
+    let _guard = AttachmentPriorityGuard::acquire();
+    let cfg = db::load_config()?;
+    let src = if source_folder == "inbox" { "INBOX" } else { source_folder.as_str() };
+    imap_client::archive_email(&cfg, src, uid)?;
+    let _ = db::delete_emails_from_cache(&source_folder, &[uid]);
+    Ok(())
+}
+
+#[tauri::command]
+fn archive_emails_batch(source_folder: String, uids: Vec<u32>) -> Result<(), String> {
+    let _guard = AttachmentPriorityGuard::acquire();
+    let cfg = db::load_config()?;
+    let src = if source_folder == "inbox" { "INBOX" } else { source_folder.as_str() };
+    imap_client::archive_emails_batch(&cfg, src, &uids)?;
+    let _ = db::delete_emails_from_cache(&source_folder, &uids);
+    Ok(())
+}
+
+#[tauri::command]
+fn delete_email(source_folder: String, uid: u32) -> Result<(), String> {
+    let _guard = AttachmentPriorityGuard::acquire();
+    let cfg = db::load_config()?;
+    let src = if source_folder == "inbox" { "INBOX" } else { source_folder.as_str() };
+    imap_client::delete_email(&cfg, src, uid)?;
+    let _ = db::delete_emails_from_cache(&source_folder, &[uid]);
+    Ok(())
+}
+
+#[tauri::command]
+fn delete_emails_batch(source_folder: String, uids: Vec<u32>) -> Result<(), String> {
+    let _guard = AttachmentPriorityGuard::acquire();
+    let cfg = db::load_config()?;
+    let src = if source_folder == "inbox" { "INBOX" } else { source_folder.as_str() };
+    imap_client::delete_emails_batch(&cfg, src, &uids)?;
+    let _ = db::delete_emails_from_cache(&source_folder, &uids);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_unread(folder: String, uid: u32, unread: bool) -> Result<(), String> {
+    let _guard = AttachmentPriorityGuard::acquire();
+    let cfg = db::load_config()?;
+    let src = if folder == "inbox" { "INBOX" } else { folder.as_str() };
+    imap_client::set_unread(&cfg, src, uid, unread)
+}
+
+#[tauri::command]
+fn set_unread_batch(folder: String, uids: Vec<u32>, unread: bool) -> Result<(), String> {
+    let _guard = AttachmentPriorityGuard::acquire();
+    let cfg = db::load_config()?;
+    let src = if folder == "inbox" { "INBOX" } else { folder.as_str() };
+    imap_client::set_unread_batch(&cfg, src, &uids, unread)
+}
+
+#[tauri::command]
+fn set_starred(folder: String, uid: u32, starred: bool) -> Result<(), String> {
+    let cfg = db::load_config()?;
+    let src = if folder == "inbox" { "INBOX" } else { folder.as_str() };
+    imap_client::set_starred(&cfg, src, uid, starred)
+}
+
+#[tauri::command]
+async fn send_email(req: SendEmailRequest) -> Result<String, String> {
+    let _guard = AttachmentPriorityGuard::acquire();
+    let cfg = db::load_config()?;
+    let raw = smtp_client::send_via_allytech(&cfg, &req).await?;
+    if cfg.save_copy_to_sent && !cfg.gmail_email.is_empty() {
+        let _ = tokio::task::spawn_blocking(move || imap_client::append_to_sent(&cfg, &raw))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok("Correo enviado por Allytech SMTP".to_string())
+}
+
+#[tauri::command]
+async fn google_oauth_login() -> Result<AccountConfig, String> {
+    let mut cfg = db::load_config()?;
+    let code = tokio::task::spawn_blocking({
+        let mut c = cfg.clone();
+        move || oauth::start_google_oauth(&mut c)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    oauth::exchange_code_for_tokens(&mut cfg, &code).await?;
+    db::save_config(&cfg)?;
+    Ok(cfg)
+}
+
+#[tauri::command]
+fn load_local_contacts() -> Result<Vec<ContactInfo>, String> {
+    db::load_contacts_cache()
+}
+
+#[tauri::command]
+fn add_local_contact(name: String, email: String, role: String) -> Result<Vec<ContactInfo>, String> {
+    db::upsert_contact(&ContactInfo { name, email, role })?;
+    db::load_contacts_cache()
+}
+
+#[tauri::command]
+fn import_contacts_backup(contacts: Vec<ContactInfo>) -> Result<Vec<ContactInfo>, String> {
+    db::save_contacts_cache(&contacts)?;
+    db::load_contacts_cache()
+}
+
+#[tauri::command]
+async fn import_contacts_from_sent(limit: usize) -> Result<Vec<ContactInfo>, String> {
+    tokio::task::spawn_blocking(move || {
+        let cfg = db::load_config()?;
+        let found = imap_client::extract_contacts_from_sent(&cfg, limit)?;
+        if !found.is_empty() {
+            db::save_contacts_cache(&found)?;
+        }
+        db::load_contacts_cache()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_google_contacts() -> Result<Vec<ContactInfo>, String> {
+    let mut cfg = db::load_config()?;
+    if !cfg.oauth_access_token.is_empty() {
+        let _ = oauth::refresh_access_token(&mut cfg).await;
+        let _ = db::save_config(&cfg);
+        if let Ok(remote) = oauth::fetch_google_contacts(&cfg.oauth_access_token).await {
+            if !remote.is_empty() {
+                let _ = db::save_contacts_cache(&remote);
+            }
+        }
+    }
+    db::load_contacts_cache()
+}
+
+#[tauri::command]
+async fn get_google_calendar() -> Result<Vec<CalendarEventInfo>, String> {
+    let mut cfg = db::load_config()?;
+    let _ = oauth::refresh_access_token(&mut cfg).await;
+    oauth::fetch_google_calendar(&cfg.oauth_access_token).await
+}
+
+#[tauri::command]
+async fn get_google_tasks() -> Result<Vec<TaskItemInfo>, String> {
+    let mut cfg = db::load_config()?;
+    let _ = oauth::refresh_access_token(&mut cfg).await;
+    oauth::fetch_google_tasks(&cfg.oauth_access_token).await
+}
+
+#[tauri::command]
+async fn get_user_avatar() -> Result<Option<String>, String> {
+    let mut cfg = db::load_config()?;
+    if cfg.oauth_access_token.is_empty() {
+        return Ok(None);
+    }
+    let _ = oauth::refresh_access_token(&mut cfg).await;
+    oauth::fetch_google_profile_photo(&cfg.oauth_access_token).await
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .invoke_handler(tauri::generate_handler![
+            get_config,
+            save_config,
+            test_smtp,
+            test_imap,
+            load_cached_folder,
+            get_unread_counts,
+            sync_folder,
+            check_new_inbox_emails,
+            check_folder_incremental,
+            fetch_email_detail,
+            fetch_attachment_data,
+            save_attachment_to_downloads,
+            open_attachment_with_os,
+            open_path_in_os,
+            sync_labels,
+            create_gmail_label,
+            rename_gmail_label,
+            delete_gmail_label,
+            move_email_to_label,
+            archive_email,
+            archive_emails_batch,
+            delete_email,
+            delete_emails_batch,
+            set_unread,
+            set_unread_batch,
+            set_starred,
+            send_email,
+            google_oauth_login,
+            load_local_contacts,
+            add_local_contact,
+            import_contacts_backup,
+            import_contacts_from_sent,
+            get_google_contacts,
+            get_google_calendar,
+            get_google_tasks,
+            get_user_avatar
+        ])
+        .run(tauri::generate_context!())
+        .expect("error al iniciar Putruele Mail");
+}

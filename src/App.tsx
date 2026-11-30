@@ -1,0 +1,4713 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import * as XLSX from "xlsx";
+import { open as openExternalUrl } from "@tauri-apps/plugin-shell";
+import { check as checkAppUpdate } from "@tauri-apps/plugin-updater";
+import { relaunch as relaunchApp } from "@tauri-apps/plugin-process";
+import {
+  addLocalContact,
+  archiveEmail,
+  archiveEmailsBatch,
+  checkFolderIncremental,
+  checkNewInboxEmails,
+  createGmailLabel,
+  deleteEmail,
+  deleteEmailsBatch,
+  deleteGmailLabel,
+  fetchAttachmentData,
+  fetchEmailDetail,
+  getConfig,
+  getGoogleCalendar,
+  getGoogleContacts,
+  getGoogleTasks,
+  getUnreadCounts,
+  getUserAvatar,
+  googleOauthLogin,
+  importContactsBackup,
+  importContactsFromSent,
+  isTauri,
+  loadCachedFolder,
+  loadLocalContacts,
+  moveEmailToLabel,
+  openAttachmentWithOs,
+  openPathInOs,
+  renameGmailLabel,
+  saveAttachmentToDownloads,
+  saveConfig,
+  sendEmail,
+  setStarred,
+  setUnread,
+  setUnreadBatch,
+  syncFolder,
+  syncLabels,
+  testImap,
+  testSmtp,
+} from "./api";
+import type {
+  AccountConfig,
+  AttachmentData,
+  CalendarEventInfo,
+  ContactInfo,
+  EmailRecord,
+  LabelInfo,
+  TaskItemInfo,
+} from "./types";
+
+const COLOR_THEMES: Record<string, Record<string, string>> = {
+  "gmail-dark": {
+    "--background": "#18181b",
+    "--sidebar": "#18181b",
+    "--card": "#202124",
+    "--border": "#32363c",
+    "--foreground": "#f4f4f5",
+    "--muted-foreground": "#a1a1aa",
+    "--primary": "#3b82f6",
+    "--primary-foreground": "#ffffff",
+    "--secondary": "#2c2f36",
+    "--link": "#60a5fa",
+  },
+  "gmail-light": {
+    "--background": "#f6f8fc",
+    "--sidebar": "#f6f8fc",
+    "--card": "#ffffff",
+    "--border": "#e2e8f0",
+    "--foreground": "#1f2937",
+    "--muted-foreground": "#64748b",
+    "--primary": "#1a73e8",
+    "--primary-foreground": "#ffffff",
+    "--secondary": "#eaf1fb",
+    "--link": "#1a73e8",
+  },
+  "outlook-blue": {
+    "--background": "#eff4fa",
+    "--sidebar": "#eff4fa",
+    "--card": "#ffffff",
+    "--border": "#d6e0ec",
+    "--foreground": "#1e293b",
+    "--muted-foreground": "#64748b",
+    "--primary": "#0f6cbd",
+    "--primary-foreground": "#ffffff",
+    "--secondary": "#e1ecf7",
+    "--link": "#0f6cbd",
+  },
+  "agro-green": {
+    "--background": "#f3f7f4",
+    "--sidebar": "#f3f7f4",
+    "--card": "#ffffff",
+    "--border": "#d5e3d8",
+    "--foreground": "#1a2e22",
+    "--muted-foreground": "#5b7062",
+    "--primary": "#15803d",
+    "--primary-foreground": "#ffffff",
+    "--secondary": "#e3f0e7",
+    "--link": "#15803d",
+  },
+  "slate-pro": {
+    "--background": "#0f172a",
+    "--sidebar": "#0f172a",
+    "--card": "#1e293b",
+    "--border": "#334155",
+    "--foreground": "#f8fafc",
+    "--muted-foreground": "#94a3b8",
+    "--primary": "#38bdf8",
+    "--primary-foreground": "#0f172a",
+    "--secondary": "#283548",
+    "--link": "#38bdf8",
+  },
+  "warm-sand": {
+    "--background": "#faf7f2",
+    "--sidebar": "#faf7f2",
+    "--card": "#ffffff",
+    "--border": "#e6ded2",
+    "--foreground": "#292524",
+    "--muted-foreground": "#78716c",
+    "--primary": "#b45309",
+    "--primary-foreground": "#ffffff",
+    "--secondary": "#f2ebe0",
+    "--link": "#b45309",
+  },
+};
+
+const DEMO_EMAILS: EmailRecord[] = [
+  {
+    uid: 101,
+    folder: "inbox",
+    labels: ["costos"],
+    from_name: "IRMA GANDOLFO",
+    from_email: "irma@putruele.com.ar",
+    to_email: "juan@putruele.com.ar",
+    subject: "FC SAIEP CINCO SALTOS * CIPOLLETTI PACK LIST 308",
+    snippet: "Buen día, adjunto Fc. FC. 51-18668 y Pack List 322...",
+    body_text: "Buen día,\n\nAdjunto factura FC 51-18668 y Pack List 322 correspondiente al envío.\n\nSaludos,\nIrma Gandolfo",
+    body_html: "",
+    date_display: "24 nov",
+    timestamp: 1764000000,
+    unread: true,
+    starred: false,
+    phishing_alert: false,
+    phishing_reasons: [],
+    attachments: [
+      { filename: "FCT005120100.pdf", content_type: "application/pdf", size_bytes: 124000, is_dangerous: false },
+    ],
+  },
+  {
+    uid: 102,
+    folder: "inbox",
+    labels: ["Allytech"],
+    from_name: "Soporte Allytech",
+    from_email: "soporte@allytech.com",
+    to_email: "juan@putruele.com.ar",
+    subject: "SMTP Autenticado listo en mail.putruele.com.ar (465 SSL)",
+    snippet: "Confirmamos que los registros SPF, DKIM y DMARC están activos...",
+    body_text: "Estimado cliente,\n\nConfirmamos que su servidor SMTP Allytech está listo para usar desde Putruele Mail en el puerto 465 SSL.",
+    body_html: "",
+    date_display: "24 nov",
+    timestamp: 1763950000,
+    unread: true,
+    starred: true,
+    phishing_alert: false,
+    phishing_reasons: [],
+    attachments: [],
+  },
+];
+
+const DEMO_LABELS: LabelInfo[] = [
+  { id: "costos", name: "costos", color: "#3b82f6", synced: true },
+  { id: "Remitos cba", name: "Remitos cba", color: "#10b981", synced: true },
+  { id: "Allytech", name: "Allytech", color: "#f59e0b", synced: true },
+];
+
+export default function App() {
+  const [config, setConfig] = useState<AccountConfig>({
+    gmail_email: "",
+    auth_mode: "app_password",
+    app_password: "",
+    oauth_client_id: "",
+    oauth_client_secret: "",
+    oauth_access_token: "",
+    oauth_refresh_token: "",
+    smtp_host: "mail.putruele.com.ar",
+    smtp_port: 465,
+    smtp_email: "juan@putruele.com.ar",
+    smtp_password: "",
+    smtp_display_name: "Putruele Hnos",
+    save_copy_to_sent: true,
+    sync_days: 90,
+    sync_limit: 100,
+    sync_idle: true,
+    attachment_mode: "on_demand",
+    synced_labels: [],
+  });
+
+  const [emails, setEmails] = useState<EmailRecord[]>(DEMO_EMAILS);
+  const [labels, setLabels] = useState<LabelInfo[]>(DEMO_LABELS);
+  const [contacts, setContacts] = useState<ContactInfo[]>([]);
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEventInfo[]>([]);
+  const [tasks, setTasks] = useState<TaskItemInfo[]>([]);
+
+  const [currentFolder, setCurrentFolder] = useState<string>("inbox");
+  const [currentLabel, setCurrentLabel] = useState<string | null>(null);
+  const [selectedUid, setSelectedUid] = useState<number | null>(101);
+  const [readingFull, setReadingFull] = useState<boolean>(false);
+  const [progressTask, setProgressTask] = useState<{ label: string; pct: number } | null>(null);
+  const [layoutMode, setLayoutMode] = useState<"gmail" | "outlook-right" | "outlook-bottom">(() => {
+    const v = localStorage.getItem("pm_layout");
+    return v === "outlook-right" || v === "outlook-bottom" ? v : "gmail";
+  });
+  const [paneSize, setPaneSize] = useState<number>(() => {
+    const n = Number(localStorage.getItem("pm_pane_size"));
+    return n >= 20 && n <= 82 ? n : 60;
+  });
+  const [activeTheme, setActiveTheme] = useState<string>(() => localStorage.getItem("pm_theme") || "gmail-dark");
+  const [sortMode, setSortMode] = useState<"newest" | "oldest" | "unread-first" | "attachments-first" | "sender-az" | "subject-az" | "by-month">(() => {
+    const v = localStorage.getItem("pm_sort_mode");
+    return v === "oldest" || v === "unread-first" || v === "attachments-first" || v === "sender-az" || v === "subject-az" || v === "by-month" ? v : "newest";
+  });
+  const [showSortMenu, setShowSortMenu] = useState(false);
+  const [initialSyncState, setInitialSyncState] = useState<{ pct: number; step: string } | null>(null);
+  const [loadingMailDetail, setLoadingMailDetail] = useState(false);
+  const [newMailAlert, setNewMailAlert] = useState<{ count: number; sender: string; subject: string; uid: number } | null>(null);
+  const [printingMail, setPrintingMail] = useState<EmailRecord | null>(null);
+  const [userAvatarUrl, setUserAvatarUrl] = useState<string>("");
+  const [showAvatarMenu, setShowAvatarMenu] = useState(false);
+  const knownInboxUidsRef = useRef<Set<number>>(new Set());
+
+  useEffect(() => {
+    const email = (config.gmail_email || config.smtp_email || "").trim().toLowerCase();
+    if (!email) {
+      setUserAvatarUrl("");
+      return;
+    }
+    const cached = localStorage.getItem(`pm_avatar_${email}`);
+    if (cached) {
+      setUserAvatarUrl(cached);
+    }
+    if (isTauri() && config.oauth_access_token) {
+      getUserAvatar()
+        .then((pic) => {
+          if (pic) {
+            setUserAvatarUrl(pic);
+            localStorage.setItem(`pm_avatar_${email}`, pic);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [config.gmail_email, config.smtp_email, config.oauth_access_token]);
+
+  function playNewMailSound() {
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      const playNote = (freq: number, start: number, dur: number, vol: number) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, now + start);
+        gain.gain.setValueAtTime(0.0001, now + start);
+        gain.gain.exponentialRampToValueAtTime(vol, now + start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + start + dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + start);
+        osc.stop(now + start + dur + 0.02);
+      };
+      playNote(587.33, 0, 0.22, 0.14);
+      playNote(880.0, 0.13, 0.36, 0.16);
+      setTimeout(() => ctx.close().catch(() => {}), 800);
+    } catch {
+      // ignorar si el navegador bloquea audio sin interacción
+    }
+  }
+
+  function notifyNewEmails(freshUnread: EmailRecord[]) {
+    if (freshUnread.length === 0) return;
+    const latest = freshUnread[0];
+    playNewMailSound();
+    document.title = `(${freshUnread.length}) Nuevo correo - Putruele Mail`;
+    setNewMailAlert({
+      count: freshUnread.length,
+      sender: latest.from_name || latest.from_email,
+      subject: latest.subject || "(Sin asunto)",
+      uid: latest.uid,
+    });
+    setTimeout(() => {
+      setNewMailAlert((cur) => (cur?.uid === latest.uid ? null : cur));
+    }, 9000);
+    if ("Notification" in window) {
+      const title =
+        freshUnread.length === 1
+          ? `Nuevo correo de ${latest.from_name || latest.from_email}`
+          : `${freshUnread.length} correos nuevos`;
+      const body = latest.subject || "(Sin asunto)";
+      if (Notification.permission === "granted") {
+        try {
+          new Notification(title, { body });
+        } catch {
+          // ignorar
+        }
+      } else if (Notification.permission === "default") {
+        Notification.requestPermission()
+          .then((perm) => {
+            if (perm === "granted") {
+              new Notification(title, { body });
+            }
+          })
+          .catch(() => {});
+      }
+    }
+  }
+
+  const [showPrintPreview, setShowPrintPreview] = useState(false);
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+
+  function handlePrintMail(mail: EmailRecord) {
+    setPrintingMail(mail);
+    setShowPrintPreview(true);
+  }
+
+  useEffect(() => {
+    localStorage.setItem("pm_sort_mode", sortMode);
+  }, [sortMode]);
+  const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    const onFocus = () => {
+      const unread = unreadCounts.inbox || 0;
+      document.title = unread > 0 ? `(${unread}) Putruele Mail` : "Putruele Mail";
+    };
+    window.addEventListener("focus", onFocus);
+    onFocus();
+    return () => window.removeEventListener("focus", onFocus);
+  }, [unreadCounts.inbox]);
+  const [trustedSenders, setTrustedSenders] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("pm_trusted_senders") || "[]");
+    } catch {
+      return [];
+    }
+  });
+  const [senderColWidth, setSenderColWidth] = useState<number>(() => {
+    const w = Number(localStorage.getItem("pm_sender_w"));
+    return w >= 110 && w <= 340 ? w : 176;
+  });
+  const [listDensity, setListDensity] = useState<"compact" | "normal" | "large">(() => {
+    const d = localStorage.getItem("pm_density");
+    return d === "compact" || d === "large" ? d : "normal";
+  });
+  const [importantUids, setImportantUids] = useState<number[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("pm_important_uids") || "[]");
+    } catch {
+      return [];
+    }
+  });
+  const [labelMenuId, setLabelMenuId] = useState<string | null>(null);
+  const [labelPrefs, setLabelPrefs] = useState<Record<string, { color?: string; showMode?: "show" | "unread" | "hide" }>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("pm_label_prefs") || "{}");
+    } catch {
+      return {};
+    }
+  });
+  const [showHiddenLabels, setShowHiddenLabels] = useState(false);
+  const [composeRect, setComposeRect] = useState<{ x: number; y: number; w: number; h: number }>(() => ({
+    x: Math.max(20, window.innerWidth - 580),
+    y: Math.max(20, window.innerHeight - 540),
+    w: 540,
+    h: 500,
+  }));
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    localStorage.setItem("pm_sender_w", String(senderColWidth));
+  }, [senderColWidth]);
+
+  useEffect(() => {
+    localStorage.setItem("pm_density", listDensity);
+  }, [listDensity]);
+
+  useEffect(() => {
+    localStorage.setItem("pm_label_prefs", JSON.stringify(labelPrefs));
+  }, [labelPrefs]);
+
+  async function toggleStar(mail: EmailRecord) {
+    const next = !mail.starred;
+    setEmails((prev) => prev.map((x) => (x.uid === mail.uid ? { ...x, starred: next } : x)));
+    if (isTauri()) {
+      try {
+        await setStarred(currentLabel || currentFolder, mail.uid, next);
+      } catch (e: any) {
+        notify(`Error marcando destacado: ${e}`);
+      }
+    }
+  }
+
+  function toggleImportant(uid: number) {
+    setImportantUids((prev) => {
+      const next = prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid];
+      localStorage.setItem("pm_important_uids", JSON.stringify(next));
+      return next;
+    });
+  }
+
+  function startSenderColResize(e: React.MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startW = senderColWidth;
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.min(340, Math.max(110, startW + (ev.clientX - startX)));
+      setSenderColWidth(next);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }
+
+  function startComposeDrag(e: React.MouseEvent) {
+    if (composeMax || composeMin) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origX = composeRect.x;
+    const origY = composeRect.y;
+    const onMove = (ev: MouseEvent) => {
+      setComposeRect((r) => ({
+        ...r,
+        x: Math.min(window.innerWidth - 160, Math.max(8, origX + (ev.clientX - startX))),
+        y: Math.min(window.innerHeight - 60, Math.max(8, origY + (ev.clientY - startY))),
+      }));
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }
+
+  function startComposeResize(e: React.MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origW = composeRect.w;
+    const origH = composeRect.h;
+    const onMove = (ev: MouseEvent) => {
+      setComposeRect((r) => ({
+        ...r,
+        w: Math.min(window.innerWidth - r.x - 12, Math.max(360, origW + (ev.clientX - startX))),
+        h: Math.min(window.innerHeight - r.y - 12, Math.max(300, origH + (ev.clientY - startY))),
+      }));
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }
+
+  function markSenderSafe(email: string) {
+    const clean = email.trim().toLowerCase();
+    if (!clean) return;
+    setTrustedSenders((prev) => {
+      const next = prev.includes(clean) ? prev : [...prev, clean];
+      localStorage.setItem("pm_trusted_senders", JSON.stringify(next));
+      return next;
+    });
+    notify(`✓ Remitente marcado como seguro: ${clean}`);
+  }
+
+  function isSuspicious(mail: EmailRecord): boolean {
+    return mail.phishing_alert && !trustedSenders.includes((mail.from_email || "").trim().toLowerCase());
+  }
+
+  useEffect(() => {
+    localStorage.setItem("pm_layout", layoutMode);
+  }, [layoutMode]);
+
+  useEffect(() => {
+    localStorage.setItem("pm_pane_size", String(paneSize));
+  }, [paneSize]);
+
+  useEffect(() => {
+    const vars = COLOR_THEMES[activeTheme];
+    if (vars) {
+      Object.entries(vars).forEach(([k, v]) => document.documentElement.style.setProperty(k, v));
+    }
+    localStorage.setItem("pm_theme", activeTheme);
+  }, [activeTheme]);
+
+  function startSplitDrag(e: React.MouseEvent) {
+    e.preventDefault();
+    const container = splitContainerRef.current;
+    if (!container) return;
+    const onMove = (ev: MouseEvent) => {
+      const rect = container.getBoundingClientRect();
+      if (layoutMode === "outlook-bottom") {
+        const listRatio = ((ev.clientY - rect.top) / rect.height) * 100;
+        const readingPct = Math.round(Math.min(82, Math.max(20, 100 - listRatio)));
+        setPaneSize(readingPct);
+      } else if (layoutMode === "outlook-right") {
+        const listRatio = ((ev.clientX - rect.left) / rect.width) * 100;
+        const readingPct = Math.round(Math.min(82, Math.max(20, 100 - listRatio)));
+        setPaneSize(readingPct);
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [showAdvSearch, setShowAdvSearch] = useState(false);
+  const [advFrom, setAdvFrom] = useState("");
+  const [advTo, setAdvTo] = useState("");
+  const [advSubject, setAdvSubject] = useState("");
+  const [advHasWords, setAdvHasWords] = useState("");
+  const [advNotWords, setAdvNotWords] = useState("");
+  const [advFolder, setAdvFolder] = useState<string>("current");
+  const [advDateRange, setAdvDateRange] = useState<string>("any");
+  const [advReadStatus, setAdvReadStatus] = useState<string>("all");
+  const [advHasAttachment, setAdvHasAttachment] = useState<boolean>(false);
+  const searchContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const hasActiveAdvFilters =
+    Boolean(advFrom.trim()) ||
+    Boolean(advTo.trim()) ||
+    Boolean(advSubject.trim()) ||
+    Boolean(advHasWords.trim()) ||
+    Boolean(advNotWords.trim()) ||
+    advFolder !== "current" ||
+    advDateRange !== "any" ||
+    advReadStatus !== "all" ||
+    advHasAttachment;
+
+  function clearAdvSearch() {
+    setSearchQuery("");
+    setAdvFrom("");
+    setAdvTo("");
+    setAdvSubject("");
+    setAdvHasWords("");
+    setAdvNotWords("");
+    setAdvFolder("current");
+    setAdvDateRange("any");
+    setAdvReadStatus("all");
+    setAdvHasAttachment(false);
+  }
+
+  useEffect(() => {
+    if (!showAdvSearch) return;
+    const onDown = (e: MouseEvent) => {
+      if (searchContainerRef.current && !searchContainerRef.current.contains(e.target as Node)) {
+        setShowAdvSearch(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowAdvSearch(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [showAdvSearch]);
+
+  const [showViewMenu, setShowViewMenu] = useState(false);
+
+  // Modals & Drawers
+  const [showSettings, setShowSettings] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<"gmail" | "smtp" | "sync">("gmail");
+  const [smtpTestMsg, setSmtpTestMsg] = useState("");
+  const [imapTestMsg, setImapTestMsg] = useState("");
+  const [syncing, setSyncing] = useState(false);
+
+  const [showNewLabel, setShowNewLabel] = useState(false);
+  const [newLabelName, setNewLabelName] = useState("");
+  const [sideApp, setSideApp] = useState<"calendar" | "contacts" | "tasks" | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [downloadBubble, setDownloadBubble] = useState<{ filename: string; path: string } | null>(null);
+  const progressStartRef = useRef<number | null>(null);
+  const [, setProgressTick] = useState(0);
+
+  useEffect(() => {
+    if (!progressTask) {
+      progressStartRef.current = null;
+      return;
+    }
+    if (!progressStartRef.current || progressTask.pct <= 15) {
+      progressStartRef.current = Date.now();
+    }
+    if (progressTask.pct >= 100) return;
+    const id = setInterval(() => setProgressTick((t) => t + 1), 1000);
+    return () => clearInterval(id);
+  }, [progressTask?.pct]);
+
+  // Compose state
+  const [composeOpen, setComposeOpen] = useState(false);
+  const [composeMin, setComposeMin] = useState(false);
+  const [composeMax, setComposeMax] = useState(false);
+  const [composeTo, setComposeTo] = useState("");
+  const [composeCc, setComposeCc] = useState("");
+  const [composeBcc, setComposeBcc] = useState("");
+  const [showCc, setShowCc] = useState(false);
+  const [showBcc, setShowBcc] = useState(false);
+  const [composeSubject, setComposeSubject] = useState("");
+  const [composeBody, setComposeBody] = useState("");
+  const [composeBodyHtml, setComposeBodyHtml] = useState("");
+  const composeEditorRef = useRef<HTMLDivElement | null>(null);
+  const composeSeedRef = useRef<number>(0);
+  const [composeSeed, setComposeSeed] = useState(0);
+  const [showColorPicker, setShowColorPicker] = useState(false);
+  const [activeTextColor, setActiveTextColor] = useState("#111827");
+  const savedRangeRef = useRef<Range | null>(null);
+
+  function saveEditorSelection() {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && composeEditorRef.current?.contains(sel.anchorNode)) {
+      savedRangeRef.current = sel.getRangeAt(0).cloneRange();
+    }
+  }
+
+  function applyTextColor(color: string) {
+    setActiveTextColor(color);
+    const editor = composeEditorRef.current;
+    if (editor) {
+      editor.focus();
+      if (savedRangeRef.current) {
+        const sel = window.getSelection();
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(savedRangeRef.current);
+        }
+      }
+      try {
+        document.execCommand("styleWithCSS", false, "true");
+      } catch {
+        // ignorar si no es soportado
+      }
+      document.execCommand("foreColor", false, color);
+      setComposeBodyHtml(editor.innerHTML);
+      setComposeBody(editor.innerText);
+    }
+    setShowColorPicker(false);
+  }
+
+  useEffect(() => {
+    if (composeEditorRef.current) {
+      composeEditorRef.current.innerHTML = composeBodyHtml;
+    }
+  }, [composeSeed]);
+  const [composeFiles, setComposeFiles] = useState<{ filename: string; content_base64: string; content_type: string; size: number }[]>([]);
+  const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
+  const [activeRecipientField, setActiveRecipientField] = useState<"to" | "cc" | "bcc" | null>(null);
+  const [bgStatus, setBgStatus] = useState<string | null>(null);
+
+  type LocalDraft = {
+    id: number;
+    to: string;
+    cc: string;
+    bcc: string;
+    subject: string;
+    body: string;
+    files: { filename: string; content_base64: string; content_type: string; size: number }[];
+    updatedAt: number;
+  };
+  const [localDrafts, setLocalDrafts] = useState<LocalDraft[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("pm_drafts") || "[]");
+    } catch {
+      return [];
+    }
+  });
+  const [activeDraftId, setActiveDraftId] = useState<number | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("pm_drafts", JSON.stringify(localDrafts));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [localDrafts]);
+
+  useEffect(() => {
+    if (!composeOpen) return;
+    const hasContent =
+      composeTo.trim() ||
+      composeCc.trim() ||
+      composeBcc.trim() ||
+      composeSubject.trim() ||
+      composeBody.trim() ||
+      composeFiles.length > 0;
+    if (!hasContent) return;
+    const draftId = activeDraftId ?? Date.now();
+    if (!activeDraftId) setActiveDraftId(draftId);
+    setLocalDrafts((prev) => {
+      const nextDraft: LocalDraft = {
+        id: draftId,
+        to: composeTo,
+        cc: composeCc,
+        bcc: composeBcc,
+        subject: composeSubject,
+        body: composeBody,
+        files: composeFiles,
+        updatedAt: Math.floor(Date.now() / 1000),
+      };
+      const exists = prev.some((d) => d.id === draftId);
+      return exists ? prev.map((d) => (d.id === draftId ? nextDraft : d)) : [nextDraft, ...prev];
+    });
+  }, [composeOpen, composeTo, composeCc, composeBcc, composeSubject, composeBody, composeFiles]);
+
+  function textToBasicHtml(text: string): string {
+    return text
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/\n/g, "<br>");
+  }
+
+  function openNewCompose(to = "", subject = "", body = "") {
+    setActiveDraftId(null);
+    setComposeTo(to);
+    setComposeCc("");
+    setComposeBcc("");
+    setShowCc(false);
+    setShowBcc(false);
+    setComposeSubject(subject);
+    setComposeBody(body);
+    setComposeBodyHtml(body ? textToBasicHtml(body) : "");
+    composeSeedRef.current += 1;
+    setComposeSeed(composeSeedRef.current);
+    setComposeFiles([]);
+    setComposeMin(false);
+    setComposeOpen(true);
+  }
+
+  function discardActiveDraft() {
+    if (activeDraftId) {
+      setLocalDrafts((prev) => prev.filter((d) => d.id !== activeDraftId));
+    }
+    setActiveDraftId(null);
+    setComposeTo("");
+    setComposeCc("");
+    setComposeBcc("");
+    setComposeSubject("");
+    setComposeBody("");
+    setComposeBodyHtml("");
+    composeSeedRef.current += 1;
+    setComposeSeed(composeSeedRef.current);
+    setComposeFiles([]);
+    setComposeOpen(false);
+  }
+
+  function getContactSuggestions(rawValue: string): ContactInfo[] {
+    const lastSeg = rawValue.split(/[;,]/).pop() || "";
+    const spaceAfterEmail = lastSeg.match(/^\s*([^@\s]+@[^@\s]+\.[^@\s]+)\s+(.*)$/i);
+    if (spaceAfterEmail) {
+      const token = spaceAfterEmail[2].trim().toLowerCase();
+      if (!token) return contacts.slice(0, 6);
+      return contacts
+        .filter((c) => c.name.toLowerCase().includes(token) || c.email.toLowerCase().includes(token))
+        .slice(0, 6);
+    }
+    const token = lastSeg.trim().toLowerCase();
+    if (!token) return [];
+    return contacts
+      .filter((c) => c.name.toLowerCase().includes(token) || c.email.toLowerCase().includes(token))
+      .slice(0, 6);
+  }
+
+  function applyContactSuggestion(field: "to" | "cc" | "bcc", email: string) {
+    const setter = field === "to" ? setComposeTo : field === "cc" ? setComposeCc : setComposeBcc;
+    const current = field === "to" ? composeTo : field === "cc" ? composeCc : composeBcc;
+    const parts = current.split(/[;,]/);
+    const lastSeg = parts.pop() || "";
+    const existing = parts.map((p) => p.trim()).filter(Boolean);
+    const spaceAfterEmail = lastSeg.match(/^\s*([^@\s]+@[^@\s]+\.[^@\s]+)\s+(.*)$/i);
+    if (spaceAfterEmail) {
+      existing.push(spaceAfterEmail[1].trim());
+    }
+    const prefix = existing.join("; ");
+    setter(prefix ? `${prefix}; ${email}` : email);
+    setActiveRecipientField(null);
+  }
+
+  // Context menu & multi-select & attachment preview
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; mail: EmailRecord } | null>(null);
+  const [selectedUids, setSelectedUids] = useState<number[]>([]);
+  const [showSelectMenu, setShowSelectMenu] = useState(false);
+  const [previewAtt, setPreviewAtt] = useState<AttachmentData | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewLoadingName, setPreviewLoadingName] = useState<string | null>(null);
+  const [excelSheets, setExcelSheets] = useState<{ name: string; rows: string[][] }[]>([]);
+  const [activeSheetIdx, setActiveSheetIdx] = useState(0);
+  const [excelVisibleRows, setExcelVisibleRows] = useState(120);
+  const [splashStage, setSplashStage] = useState<"visible" | "fading" | "hidden">("visible");
+
+  const [availableUpdate, setAvailableUpdate] = useState<{ version: string; body?: string; downloadAndInstall: () => Promise<void> } | null>(null);
+  const [updatingApp, setUpdatingApp] = useState(false);
+
+  async function runUpdateCheck(manual = false) {
+    if (!isTauri()) {
+      if (manual) notify("Actualizaciones automáticas disponibles en la app de escritorio");
+      return;
+    }
+    try {
+      const update = await checkAppUpdate();
+      if (update) {
+        setAvailableUpdate({
+          version: update.version,
+          body: update.body || undefined,
+          downloadAndInstall: async () => {
+            await update.downloadAndInstall();
+          },
+        });
+      } else if (manual) {
+        notify("✓ Ya tenés la última versión de Putruele Mail");
+      }
+    } catch (e: any) {
+      if (manual) notify(`No se pudo verificar actualizaciones: ${e}`);
+    }
+  }
+
+  async function handleInstallUpdate() {
+    if (!availableUpdate || updatingApp) return;
+    setUpdatingApp(true);
+    setProgressTask({ label: `Descargando actualización v${availableUpdate.version}...`, pct: 40 });
+    try {
+      await availableUpdate.downloadAndInstall();
+      setProgressTask({ label: "Reiniciando Putruele Mail...", pct: 100 });
+      await relaunchApp();
+    } catch (e: any) {
+      notify(`Error actualizando: ${e}`);
+      setUpdatingApp(false);
+      setProgressTask(null);
+    }
+  }
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      runUpdateCheck(false);
+    }, 6000);
+    return () => clearTimeout(t);
+  }, []);
+
+  useEffect(() => {
+    const t1 = setTimeout(() => setSplashStage("fading"), 1350);
+    const t2 = setTimeout(() => setSplashStage("hidden"), 1800);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, []);
+
+  function notify(msg: string) {
+    setToast(msg);
+    setTimeout(() => setToast(null), 3500);
+  }
+
+  function sanitizeEmailHtml(html: string): string {
+    try {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      doc.querySelectorAll("script,style,iframe,object,embed,link,meta").forEach((el) => el.remove());
+      doc.querySelectorAll("*").forEach((el) => {
+        for (const attr of Array.from(el.attributes)) {
+          const name = attr.name.toLowerCase();
+          const val = attr.value.trim().toLowerCase();
+          if (name.startsWith("on") || ((name === "href" || name === "src") && val.startsWith("javascript:"))) {
+            el.removeAttribute(attr.name);
+          }
+        }
+        // Evitar colores oscuros fijos sobre tema oscuro
+        if (el instanceof HTMLElement) {
+          el.style.removeProperty("color");
+          el.style.removeProperty("background-color");
+          el.style.removeProperty("background");
+        }
+      });
+      return doc.body.innerHTML;
+    } catch {
+      return "";
+    }
+  }
+
+  const previewLoadingRef = useRef(false);
+
+  async function handlePreviewAttachment(mail: EmailRecord, filename: string) {
+    if (previewLoading || previewLoadingRef.current) return;
+    if (!isTauri()) {
+      notify("Vista previa de adjuntos disponible en la app de escritorio");
+      return;
+    }
+    previewLoadingRef.current = true;
+    lastActivityRef.current = Date.now();
+    setPreviewLoading(true);
+    setPreviewLoadingName(filename);
+    setProgressTask({ label: `Abriendo adjunto (prioridad): ${filename}...`, pct: 45 });
+    try {
+      const folder = currentLabel || currentFolder;
+      const data = await fetchAttachmentData(folder, mail.uid, filename);
+      if (/\.(xlsx?|xlsm|ods)$/i.test(data.filename) || data.content_type.includes("excel") || data.content_type.includes("spreadsheet")) {
+        try {
+          const wb = XLSX.read(data.base64_data, { type: "base64" });
+          const sheets = wb.SheetNames.map((name) => {
+            const ws = wb.Sheets[name];
+            const rawRows = (XLSX.utils.sheet_to_json<string[]>(ws, { header: 1, defval: "" }) as string[][]).slice(0, 400);
+            let maxCol = 1;
+            for (const r of rawRows) {
+              for (let c = Math.min(r.length, 40) - 1; c >= 0; c--) {
+                if (String(r[c] ?? "").trim() !== "") {
+                  if (c + 1 > maxCol) maxCol = c + 1;
+                  break;
+                }
+              }
+            }
+            const colLimit = Math.min(maxCol, 35);
+            const trimmedRows = rawRows
+              .map((r) => r.slice(0, colLimit).map((cell) => String(cell ?? "")))
+              .filter((r) => r.some((cell) => cell.trim() !== ""));
+            return { name, rows: trimmedRows.length > 0 ? trimmedRows : [[""]] };
+          });
+          setExcelSheets(sheets);
+          setActiveSheetIdx(0);
+          setExcelVisibleRows(120);
+        } catch {
+          setExcelSheets([]);
+        }
+      } else {
+        setExcelSheets([]);
+      }
+      setPreviewAtt(data);
+    } catch (e: any) {
+      notify(`Error abriendo adjunto: ${e}`);
+    } finally {
+      previewLoadingRef.current = false;
+      setPreviewLoading(false);
+      setPreviewLoadingName(null);
+      setProgressTask(null);
+    }
+  }
+
+  async function handleDownloadAttachment(att: AttachmentData) {
+    try {
+      if (isTauri()) {
+        const path = await saveAttachmentToDownloads(att.filename, att.base64_data);
+        setDownloadBubble({ filename: att.filename, path });
+        setTimeout(() => {
+          setDownloadBubble((cur) => (cur?.path === path ? null : cur));
+        }, 9000);
+        notify(`✓ Guardado en Descargas: ${att.filename}`);
+      } else {
+        const a = document.createElement("a");
+        a.href = `data:${att.content_type};base64,${att.base64_data}`;
+        a.download = att.filename;
+        a.click();
+      }
+    } catch (e: any) {
+      notify(`Error guardando adjunto: ${e}`);
+    }
+  }
+
+  function selectByFilter(mode: "all" | "none" | "read" | "unread" | "starred" | "unstarred") {
+    setShowSelectMenu(false);
+    if (mode === "none") {
+      setSelectedUids([]);
+      return;
+    }
+    if (mode === "all") {
+      setSelectedUids(filteredEmails.map((m) => m.uid));
+      return;
+    }
+    if (mode === "read") {
+      setSelectedUids(filteredEmails.filter((m) => !m.unread).map((m) => m.uid));
+      return;
+    }
+    if (mode === "unread") {
+      setSelectedUids(filteredEmails.filter((m) => m.unread).map((m) => m.uid));
+      return;
+    }
+    if (mode === "starred") {
+      setSelectedUids(filteredEmails.filter((m) => m.starred).map((m) => m.uid));
+      return;
+    }
+    if (mode === "unstarred") {
+      setSelectedUids(filteredEmails.filter((m) => !m.starred).map((m) => m.uid));
+    }
+  }
+
+  const [busyOverlay, setBusyOverlay] = useState<{ title: string; detail?: string; pct?: number } | null>(null);
+  const busyActionRef = useRef(false);
+
+  async function handleBulkAction(action: "archive" | "delete" | "read" | "unread") {
+    if (selectedUids.length === 0) return;
+    const targets = emails.filter((m) => selectedUids.includes(m.uid));
+    const folder = currentLabel || currentFolder;
+    const verb =
+      action === "delete"
+        ? "Eliminando"
+        : action === "archive"
+        ? "Archivando"
+        : action === "unread"
+        ? "Marcando como no leídos"
+        : "Marcando como leídos";
+    busyActionRef.current = true;
+    lastActivityRef.current = Date.now();
+    setBusyOverlay({ title: `${verb} ${targets.length} correos...`, detail: "Procesando en lote con prioridad...", pct: 35 });
+    setProgressTask({ label: `${verb} ${targets.length} correos...`, pct: 35 });
+    try {
+      const uids = targets.map((m) => m.uid).filter((u) => u > 0);
+      if (action === "archive") {
+        if (isTauri() && uids.length > 0) {
+          await archiveEmailsBatch(folder, uids);
+        }
+        setEmails((prev) => prev.filter((m) => !selectedUids.includes(m.uid)));
+        notify(`✓ ${targets.length} correos archivados`);
+      } else if (action === "delete") {
+        if (isTauri() && uids.length > 0) {
+          await deleteEmailsBatch(folder, uids);
+        }
+        setEmails((prev) => prev.filter((m) => !selectedUids.includes(m.uid)));
+        notify(folder === "trash" ? `✓ ${targets.length} correos eliminados` : `✓ ${targets.length} correos movidos a Papelera`);
+      } else if (action === "read" || action === "unread") {
+        const markUnread = action === "unread";
+        if (isTauri() && uids.length > 0) {
+          await setUnreadBatch(folder, uids, markUnread);
+        }
+        setEmails((prev) =>
+          prev.map((m) => (selectedUids.includes(m.uid) ? { ...m, unread: markUnread } : m))
+        );
+        notify(`✓ Marcados como ${markUnread ? "no leídos" : "leídos"}`);
+      }
+      setSelectedUids([]);
+      if (isTauri()) getUnreadCounts().then(setUnreadCounts).catch(() => {});
+    } catch (e: any) {
+      notify(`Error en acción masiva: ${e}`);
+    } finally {
+      busyActionRef.current = false;
+      setBusyOverlay(null);
+      if (!syncingRef.current) setProgressTask(null);
+    }
+  }
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    (async () => {
+      try {
+        const localC = await loadLocalContacts();
+        if (localC.length > 0) setContacts(localC);
+        const cfg = await getConfig();
+        setConfig(cfg);
+        if (cfg.gmail_email) {
+          const cached = await loadCachedFolder("inbox");
+          if (cached.length > 0) setEmails(cached);
+          getUnreadCounts().then(setUnreadCounts).catch(() => {});
+          handleSync("inbox");
+          if (!localStorage.getItem("pm_sent_contacts_imported")) {
+            importContactsFromSent(200)
+              .then((c) => {
+                if (c.length > 0) setContacts(c);
+                localStorage.setItem("pm_sent_contacts_imported", "1");
+              })
+              .catch(() => {});
+          }
+        } else {
+          setShowSettings(true);
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    const activeKey = currentLabel || currentFolder;
+    const count = emails.filter((e) => e.unread).length;
+    setUnreadCounts((prev) => (prev[activeKey] === count ? prev : { ...prev, [activeKey]: count }));
+  }, [emails, currentFolder, currentLabel]);
+
+  const syncSeqRef = useRef(0);
+  const lastActivityRef = useRef(Date.now());
+  const lastInboxCheckRef = useRef(Date.now());
+  const bgFolderIdxRef = useRef(0);
+  const bgBusyRef = useRef(false);
+
+  useEffect(() => {
+    const markActive = () => {
+      lastActivityRef.current = Date.now();
+    };
+    window.addEventListener("mousemove", markActive);
+    window.addEventListener("keydown", markActive);
+    window.addEventListener("mousedown", markActive);
+    window.addEventListener("scroll", markActive, true);
+    return () => {
+      window.removeEventListener("mousemove", markActive);
+      window.removeEventListener("keydown", markActive);
+      window.removeEventListener("mousedown", markActive);
+      window.removeEventListener("scroll", markActive, true);
+    };
+  }, []);
+
+  const emailsRef = useRef(emails);
+  const labelsRef = useRef(labels);
+  const configRef = useRef(config);
+  const syncingRef = useRef(syncing);
+  const activeFolderRef = useRef(currentLabel || currentFolder);
+
+  useEffect(() => { emailsRef.current = emails; }, [emails]);
+  useEffect(() => { labelsRef.current = labels; }, [labels]);
+  useEffect(() => { configRef.current = config; }, [config]);
+  useEffect(() => { syncingRef.current = syncing; }, [syncing]);
+  useEffect(() => { activeFolderRef.current = currentLabel || currentFolder; }, [currentFolder, currentLabel]);
+
+  useEffect(() => {
+    if (!isTauri() || !config.gmail_email || config.background_sync === false) return;
+    const timer = setInterval(async () => {
+      if (bgBusyRef.current || syncingRef.current || previewLoadingRef.current || sendingRef.current) return;
+      const cfg = configRef.current;
+      const needsInboxCheck = Date.now() - lastInboxCheckRef.current >= 60_000;
+      if (!needsInboxCheck && Date.now() - lastActivityRef.current < 10000) return;
+
+      bgBusyRef.current = true;
+      try {
+        if (needsInboxCheck) {
+          lastInboxCheckRef.current = Date.now();
+          setBgStatus("🔄 Verificando cambios en Recibidos...");
+          const knownMaxUid = Array.from(knownInboxUidsRef.current).reduce((mx, u) => (u > mx ? u : mx), 0);
+          const recentUids =
+            activeFolderRef.current === "inbox"
+              ? emailsRef.current.filter((m) => m.uid > 0).slice(0, 60).map((m) => m.uid)
+              : Array.from(knownInboxUidsRef.current).sort((a, b) => b - a).slice(0, 60);
+
+          const res = await checkNewInboxEmails(knownMaxUid, recentUids);
+          if (knownInboxUidsRef.current.size > 0) {
+            const freshUnread = res.new_emails.filter((m) => m.unread && !knownInboxUidsRef.current.has(m.uid));
+            if (freshUnread.length > 0) {
+              notifyNewEmails(freshUnread);
+            }
+          }
+          for (const item of res.new_emails) {
+            knownInboxUidsRef.current.add(item.uid);
+          }
+          for (const uid of res.removed_uids) {
+            knownInboxUidsRef.current.delete(uid);
+          }
+          if (activeFolderRef.current === "inbox") {
+            const flagMap = new Map(res.updated_flags.map((f) => [f.uid, f]));
+            const removedSet = new Set(res.removed_uids);
+            setEmails((prev) => {
+              const brandNew = res.new_emails.filter((m) => !prev.some((p) => p.uid === m.uid));
+              const updatedExisting = prev
+                .filter((p) => !removedSet.has(p.uid))
+                .map((p) => {
+                  const fl = flagMap.get(p.uid);
+                  if (!fl) return p;
+                  if (p.unread === fl.unread && p.starred === fl.starred) return p;
+                  return { ...p, unread: fl.unread, starred: fl.starred };
+                });
+              return [...brandNew, ...updatedExisting];
+            });
+          }
+          getUnreadCounts().then(setUnreadCounts).catch(() => {});
+          return;
+        }
+
+        const activeFolder = activeFolderRef.current;
+        const cutoffTs = Math.floor(Date.now() / 1000) - (cfg.sync_days || 90) * 86400;
+        const nextUncached = emailsRef.current.find(
+          (m) =>
+            m.timestamp >= cutoffTs &&
+            !fullLoadedRef.current.has(`${activeFolder}:${m.uid}`) &&
+            !m.body_html
+        );
+        const queue = [
+          "sent",
+          "spam",
+          "trash",
+          ...labelsRef.current.filter((l) => l.synced).map((l) => l.id),
+        ];
+        bgFolderIdxRef.current += 1;
+        const preferLabelTurn = bgFolderIdxRef.current % 2 === 1;
+
+        // Alternar: 1 turno de pre-cacheo, 1 turno de carpeta/etiqueta para que las etiquetas con reglas en Gmail nunca queden esperando
+        if (nextUncached && !preferLabelTurn) {
+          setBgStatus(`🔄 2do plano: cacheando "${nextUncached.subject.slice(0, 28)}..."`);
+          const full = await fetchEmailDetail(activeFolder, nextUncached.uid);
+          fullLoadedRef.current.add(`${activeFolder}:${nextUncached.uid}`);
+          setEmails((prev) =>
+            prev.map((x) => (x.uid === nextUncached.uid ? { ...full, unread: x.unread } : x))
+          );
+          return;
+        }
+
+        if (queue.length > 0) {
+          const idx = Math.floor((bgFolderIdxRef.current - 1) / (nextUncached ? 2 : 1)) % queue.length;
+          const target = queue[idx];
+          setBgStatus(`🔄 2do plano: sincronizando ${target}...`);
+          const cachedTarget = await loadCachedFolder(target).catch(() => []);
+          if (cachedTarget.length > 0) {
+            const maxTargetUid = cachedTarget.reduce((mx, m) => (m.uid > mx ? m.uid : mx), 0);
+            const recentTarget = cachedTarget.slice(0, 60).map((m) => m.uid);
+            const res = await checkFolderIncremental(target, maxTargetUid, recentTarget);
+            if (activeFolderRef.current === target) {
+              const flagMap = new Map(res.updated_flags.map((f) => [f.uid, f]));
+              const removedSet = new Set(res.removed_uids);
+              setEmails((prev) => {
+                const brandNew = res.new_emails.filter((m) => !prev.some((p) => p.uid === m.uid));
+                const updated = prev
+                  .filter((p) => !removedSet.has(p.uid))
+                  .map((p) => {
+                    const fl = flagMap.get(p.uid);
+                    return fl ? { ...p, unread: fl.unread, starred: fl.starred } : p;
+                  });
+                return [...brandNew, ...updated];
+              });
+            }
+          } else {
+            await syncFolder(target, cfg.sync_limit || 100);
+          }
+          getUnreadCounts().then(setUnreadCounts).catch(() => {});
+        } else if (nextUncached) {
+          setBgStatus(`🔄 2do plano: cacheando "${nextUncached.subject.slice(0, 28)}..."`);
+          const full = await fetchEmailDetail(activeFolder, nextUncached.uid);
+          fullLoadedRef.current.add(`${activeFolder}:${nextUncached.uid}`);
+          setEmails((prev) =>
+            prev.map((x) => (x.uid === nextUncached.uid ? { ...full, unread: x.unread } : x))
+          );
+        }
+      } catch {
+        // Silencioso en segundo plano para no molestar al usuario
+      } finally {
+        bgBusyRef.current = false;
+        setTimeout(() => setBgStatus(null), 2500);
+      }
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [config.gmail_email, config.background_sync]);
+
+  async function handleSync(targetFolder = currentLabel || currentFolder, overrideLimit?: number) {
+    if (!isTauri()) {
+      notify("Modo vista previa (abriendo en Windows Tauri sincroniza IMAP real)");
+      return;
+    }
+    const seq = ++syncSeqRef.current;
+    setReadingFull(false);
+    // 1. Cargar caché local SQLite al instante (0 ms) para no quedar colgado
+    let cachedList: EmailRecord[] = [];
+    try {
+      cachedList = await loadCachedFolder(targetFolder);
+      if (syncSeqRef.current !== seq) return;
+      if (targetFolder === "inbox" && knownInboxUidsRef.current.size === 0 && cachedList.length > 0) {
+        knownInboxUidsRef.current = new Set(cachedList.map((m) => m.uid));
+      }
+      setEmails(cachedList);
+      setSelectedUid(cachedList[0]?.uid ?? null);
+    } catch {
+      // ignorar si aún no hay caché
+    }
+
+    // 2. Sincronizar cabeceras rápidas desde IMAP en segundo plano
+    const isFirstSetup = !localStorage.getItem("pm_initial_setup_done");
+    if (isFirstSetup) {
+      setInitialSyncState({ pct: 15, step: "Conectando con el servidor IMAP..." });
+    }
+    setSyncing(true);
+    setProgressTask({ label: `Sincronizando ${targetFolder}...`, pct: 35 });
+    try {
+      if (targetFolder === "sent" && cachedList.length > 0 && !overrideLimit) {
+        const maxUid = cachedList.reduce((mx, m) => (m.uid > mx ? m.uid : mx), 0);
+        const recentUids = cachedList.slice(0, 60).map((m) => m.uid);
+        const res = await checkFolderIncremental("sent", maxUid, recentUids);
+        if (syncSeqRef.current !== seq) return;
+        const flagMap = new Map(res.updated_flags.map((f) => [f.uid, f]));
+        const removedSet = new Set(res.removed_uids);
+        setEmails((prev) => {
+          const brandNew = res.new_emails.filter((m) => !prev.some((p) => p.uid === m.uid));
+          const updated = prev
+            .filter((p) => !removedSet.has(p.uid))
+            .map((p) => {
+              const fl = flagMap.get(p.uid);
+              return fl ? { ...p, unread: fl.unread, starred: fl.starred } : p;
+            });
+          return [...brandNew, ...updated];
+        });
+        setProgressTask({ label: `Enviados al día (${res.new_emails.length} nuevos)`, pct: 100 });
+        return;
+      }
+      const items = await syncFolder(targetFolder, overrideLimit ?? config.sync_limit ?? 100);
+      if (syncSeqRef.current !== seq) return; // El usuario cambió de carpeta mientras sincronizaba
+      if (targetFolder === "inbox") {
+        if (knownInboxUidsRef.current.size > 0) {
+          const freshUnread = items.filter((m) => m.unread && !knownInboxUidsRef.current.has(m.uid));
+          if (freshUnread.length > 0) {
+            notifyNewEmails(freshUnread);
+          }
+        }
+        knownInboxUidsRef.current = new Set(items.map((m) => m.uid));
+      }
+      if (isFirstSetup) {
+        setInitialSyncState({ pct: 30, step: `Cargando carpetas y etiquetas (${items.length} correos)...` });
+      }
+      setEmails((prev) =>
+        items.map((item) => {
+          if (fullLoadedRef.current.has(`${targetFolder}:${item.uid}`)) {
+            const existing = prev.find((p) => p.uid === item.uid);
+            if (existing) return { ...existing, unread: item.unread, starred: item.starred };
+          }
+          return item;
+        })
+      );
+      setSelectedUid((prev) => (prev && items.some((m) => m.uid === prev) ? prev : (items[0]?.uid ?? null)));
+      setProgressTask({ label: "Actualizando etiquetas...", pct: 85 });
+      const lbls = await syncLabels();
+      if (syncSeqRef.current !== seq) return;
+      if (lbls.length) setLabels(lbls);
+      if (isFirstSetup) {
+        setInitialSyncState({ pct: 40, step: "¡Bandeja lista! Continuando sincronización en segundo plano..." });
+        localStorage.setItem("pm_initial_setup_done", "1");
+        setTimeout(() => setInitialSyncState(null), 700);
+      }
+      setProgressTask({ label: `Listo (${items.length} correos)`, pct: 100 });
+    } catch (e: any) {
+      if (isFirstSetup) setInitialSyncState(null);
+      if (syncSeqRef.current === seq) notify(`Error IMAP: ${e}`);
+    } finally {
+      if (syncSeqRef.current === seq) {
+        setSyncing(false);
+        setTimeout(() => setProgressTask(null), 1200);
+      }
+    }
+  }
+
+  function applyTheme(key: string) {
+    setActiveTheme(key);
+    const vars = COLOR_THEMES[key];
+    if (!vars) return;
+    Object.entries(vars).forEach(([k, v]) => {
+      document.documentElement.style.setProperty(k, v);
+    });
+  }
+
+  const companyName = useMemo(() => {
+    const email = config.smtp_email || "";
+    const dom = email.split("@")[1] || "putruele.com.ar";
+    if (dom.includes("putruele")) return "Putruele Hnos";
+    const base = dom.split(".")[0] || "Empresa";
+    return base.charAt(0).toUpperCase() + base.slice(1);
+  }, [config.smtp_email]);
+
+  const filteredEmails = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const draftRecords: EmailRecord[] =
+      !currentLabel && currentFolder === "drafts"
+        ? localDrafts.map((d) => ({
+            uid: -d.id,
+            folder: "drafts",
+            labels: [],
+            from_name: d.to ? `Borrador → ${d.to}` : "(Borrador sin destinatario)",
+            from_email: config.smtp_email || "",
+            to_email: d.to,
+            subject: d.subject || "(Sin asunto)",
+            snippet: d.body.slice(0, 100) || "Borrador en edición...",
+            body_text: d.body,
+            body_html: "",
+            date_display: "Borrador",
+            timestamp: d.updatedAt,
+            unread: false,
+            starred: false,
+            phishing_alert: false,
+            phishing_reasons: [],
+            attachments: d.files.map((f) => ({
+              filename: f.filename,
+              content_type: f.content_type,
+              size_bytes: f.size,
+              is_dangerous: false,
+              danger_reason: null,
+            })),
+            has_attachments: d.files.length > 0,
+          }))
+        : [];
+
+    const base = [...draftRecords, ...emails];
+    const fFrom = advFrom.trim().toLowerCase();
+    const fTo = advTo.trim().toLowerCase();
+    const fSubj = advSubject.trim().toLowerCase();
+    const fHas = advHasWords.trim().toLowerCase();
+    const fNot = advNotWords.trim().toLowerCase();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const dateCutoff =
+      advDateRange === "1d"
+        ? nowSec - 86400
+        : advDateRange === "7d"
+        ? nowSec - 7 * 86400
+        : advDateRange === "30d"
+        ? nowSec - 30 * 86400
+        : advDateRange === "90d"
+        ? nowSec - 90 * 86400
+        : advDateRange === "365d"
+        ? nowSec - 365 * 86400
+        : 0;
+
+    const list = base.filter((e) => {
+      if (advFolder === "current") {
+        if (!q && !hasActiveAdvFilters) {
+          if (currentLabel) return e.labels.includes(currentLabel) || e.folder === currentLabel;
+          return e.folder === currentFolder || isTauri();
+        }
+      } else if (advFolder !== "all") {
+        if (advFolder === "starred") {
+          if (!e.starred) return false;
+        } else if (!e.labels.includes(advFolder) && e.folder !== advFolder) {
+          return false;
+        }
+      }
+
+      if (dateCutoff > 0 && e.timestamp < dateCutoff) return false;
+      if (advReadStatus === "unread" && !e.unread) return false;
+      if (advReadStatus === "read" && e.unread) return false;
+      if (advReadStatus === "starred" && !e.starred) return false;
+
+      const hasAtt = e.has_attachments || e.attachments.length > 0;
+      if (advHasAttachment && !hasAtt) return false;
+
+      if (fFrom) {
+        const sender = `${e.from_name} ${e.from_email}`.toLowerCase();
+        if (!sender.includes(fFrom)) return false;
+      }
+      if (fTo) {
+        const recip = (e.to_email || "").toLowerCase();
+        if (!recip.includes(fTo)) return false;
+      }
+      if (fSubj && !e.subject.toLowerCase().includes(fSubj)) return false;
+
+      const attNames = e.attachments.map((a) => a.filename).join(" ");
+      const fullHay = `${e.from_name} ${e.from_email} ${e.to_email || ""} ${e.subject} ${e.snippet} ${e.body_text} ${attNames}`.toLowerCase();
+
+      if (fHas && !fullHay.includes(fHas)) return false;
+      if (fNot && fullHay.includes(fNot)) return false;
+      if (q && !fullHay.includes(q)) return false;
+
+      return true;
+    });
+    return [...list].sort((a, b) => {
+      if (sortMode === "oldest") return a.timestamp - b.timestamp;
+      if (sortMode === "unread-first") {
+        if (a.unread !== b.unread) return a.unread ? -1 : 1;
+        return b.timestamp - a.timestamp;
+      }
+      if (sortMode === "attachments-first") {
+        const aa = a.has_attachments || a.attachments.length > 0 ? 1 : 0;
+        const bb = b.has_attachments || b.attachments.length > 0 ? 1 : 0;
+        if (aa !== bb) return bb - aa;
+        return b.timestamp - a.timestamp;
+      }
+      if (sortMode === "sender-az") {
+        const cmp = (a.from_name || a.from_email).localeCompare(b.from_name || b.from_email);
+        return cmp !== 0 ? cmp : b.timestamp - a.timestamp;
+      }
+      if (sortMode === "subject-az") {
+        const cmp = a.subject.localeCompare(b.subject);
+        return cmp !== 0 ? cmp : b.timestamp - a.timestamp;
+      }
+      if (sortMode === "by-month") {
+        return b.timestamp - a.timestamp;
+      }
+      return b.timestamp - a.timestamp;
+    });
+  }, [
+    emails,
+    localDrafts,
+    config.smtp_email,
+    currentFolder,
+    currentLabel,
+    searchQuery,
+    sortMode,
+    advFrom,
+    advTo,
+    advSubject,
+    advHasWords,
+    advNotWords,
+    advFolder,
+    advDateRange,
+    advReadStatus,
+    advHasAttachment,
+    hasActiveAdvFilters,
+  ]);
+
+  function getGroupLabel(m: EmailRecord): string | null {
+    if (sortMode === "sender-az") {
+      return `👤 ${m.from_name || m.from_email || "(Sin remitente)"}`;
+    }
+    if (sortMode === "unread-first") {
+      return m.unread ? "📩 Sin leer" : "✓ Leídos";
+    }
+    if (sortMode === "by-month") {
+      if (!m.timestamp) return "📅 Sin fecha";
+      const d = new Date(m.timestamp * 1000);
+      const label = d.toLocaleDateString("es-AR", { month: "long", year: "numeric" });
+      return `📅 ${label.charAt(0).toUpperCase() + label.slice(1)}`;
+    }
+    return null;
+  }
+
+  const selectedMail = useMemo(
+    () => filteredEmails.find((e) => e.uid === selectedUid) || null,
+    [filteredEmails, selectedUid]
+  );
+
+  const PAGE_SIZE = 50;
+  const [currentPage, setCurrentPage] = useState(0);
+  useEffect(() => {
+    setCurrentPage(0);
+  }, [currentFolder, currentLabel, searchQuery, sortMode]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredEmails.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages - 1);
+  const pagedEmails = useMemo(
+    () => filteredEmails.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE),
+    [filteredEmails, safePage]
+  );
+
+  const fullLoadedRef = useRef<Set<string>>(new Set());
+
+  async function handleOpenMail(mail: EmailRecord, openFull = false) {
+    if (mail.uid < 0) {
+      const draft = localDrafts.find((d) => d.id === -mail.uid);
+      if (draft) {
+        setActiveDraftId(draft.id);
+        setComposeTo(draft.to);
+        setComposeCc(draft.cc);
+        setComposeBcc(draft.bcc);
+        setShowCc(Boolean(draft.cc));
+        setShowBcc(Boolean(draft.bcc));
+        setComposeSubject(draft.subject);
+        setComposeBody(draft.body);
+        setComposeBodyHtml(draft.body ? textToBasicHtml(draft.body) : "");
+        composeSeedRef.current += 1;
+        setComposeSeed(composeSeedRef.current);
+        setComposeFiles(draft.files);
+        setComposeMin(false);
+        setComposeOpen(true);
+      }
+      return;
+    }
+    setSelectedUid(mail.uid);
+    if (layoutMode === "gmail" || openFull) {
+      setReadingFull(true);
+    }
+    const folder = currentLabel || currentFolder;
+    if (mail.unread) {
+      setEmails((prev) => prev.map((x) => (x.uid === mail.uid ? { ...x, unread: false } : x)));
+      if (isTauri()) {
+        setUnread(folder, mail.uid, false).catch(() => {});
+      }
+    }
+    const cacheKey = `${folder}:${mail.uid}`;
+    if (isTauri() && !fullLoadedRef.current.has(cacheKey)) {
+      try {
+        setLoadingMailDetail(true);
+        setProgressTask({ label: "Cargando contenido del correo...", pct: 60 });
+        const full = await fetchEmailDetail(folder, mail.uid);
+        fullLoadedRef.current.add(cacheKey);
+        setEmails((prev) => prev.map((x) => (x.uid === mail.uid ? { ...full, unread: false } : x)));
+      } catch (e: any) {
+        notify(`Error cargando contenido: ${e}`);
+      } finally {
+        setLoadingMailDetail(false);
+        if (!syncingRef.current) setProgressTask(null);
+      }
+    }
+  }
+
+  async function handleArchive(mail: EmailRecord) {
+    setEmails((prev) => prev.filter((x) => x.uid !== mail.uid));
+    if (isTauri()) {
+      setProgressTask({ label: "Archivando correo en Gmail...", pct: 60 });
+      await archiveEmail(currentLabel || currentFolder, mail.uid).catch((e) => notify(`Error: ${e}`));
+      setTimeout(() => setProgressTask(null), 800);
+    }
+    notify("✓ Movido a Archivados");
+  }
+
+  async function handleDelete(mail: EmailRecord) {
+    setEmails((prev) => prev.filter((x) => x.uid !== mail.uid));
+    if (isTauri()) {
+      setProgressTask({ label: "Moviendo a Papelera...", pct: 60 });
+      await deleteEmail(currentLabel || currentFolder, mail.uid).catch((e) => notify(`Error: ${e}`));
+      setTimeout(() => setProgressTask(null), 800);
+    }
+    notify("✓ Movido a Papelera");
+  }
+
+  async function handleNotSpam(mail: EmailRecord) {
+    if (mail.from_email) {
+      markSenderSafe(mail.from_email);
+    }
+    setEmails((prev) => prev.filter((x) => x.uid !== mail.uid));
+    if (selectedUid === mail.uid) {
+      setReadingFull(false);
+    }
+    if (isTauri()) {
+      setProgressTask({ label: "Moviendo a Recibidos en Gmail...", pct: 60 });
+      try {
+        await moveEmailToLabel(currentLabel || currentFolder || "spam", mail.uid, "INBOX");
+        getUnreadCounts().then(setUnreadCounts).catch(() => {});
+      } catch (e: any) {
+        notify(`Error moviendo a Recibidos: ${e}`);
+      } finally {
+        setTimeout(() => setProgressTask(null), 600);
+      }
+    }
+    notify("✓ Movido a Recibidos y remitente agregado a lista blanca");
+  }
+
+  function handleReplyAll(mail: EmailRecord) {
+    const myEmails = new Set(
+      [config.gmail_email, config.smtp_email].map((x) => (x || "").trim().toLowerCase()).filter(Boolean)
+    );
+    const fromEmail = (mail.from_email || "").trim();
+    const others = (mail.to_email || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => {
+        const lower = s.toLowerCase();
+        if (!lower) return false;
+        if (fromEmail && lower.includes(fromEmail.toLowerCase())) return false;
+        for (const me of myEmails) {
+          if (lower.includes(me)) return false;
+        }
+        return true;
+      });
+    const subj = mail.subject.toLowerCase().startsWith("re:") ? mail.subject : `Re: ${mail.subject}`;
+    const quote = `\n\n--- El ${mail.date_display}, ${mail.from_name || mail.from_email} escribió: ---\n${mail.body_text || mail.snippet || ""}`;
+    openNewCompose(fromEmail, subj, quote);
+    if (others.length > 0) {
+      setComposeCc(others.join("; "));
+      setShowCc(true);
+    }
+  }
+
+  async function handleForward(mail: EmailRecord) {
+    const subj = mail.subject.toLowerCase().startsWith("fwd:") || mail.subject.toLowerCase().startsWith("rv:")
+      ? mail.subject
+      : `Fwd: ${mail.subject}`;
+    const fwdHeader = [
+      "",
+      "",
+      "---------- Mensaje reenviado ----------",
+      `De: ${mail.from_name} <${mail.from_email}>`,
+      `Fecha: ${mail.date_display}`,
+      `Asunto: ${mail.subject}`,
+      mail.to_email ? `Para: ${mail.to_email}` : "",
+      "",
+      mail.body_text || mail.snippet || "",
+    ]
+      .filter((line, i, arr) => !(line === "" && i > 0 && arr[i - 1] === ""))
+      .join("\n");
+    openNewCompose("", subj, fwdHeader);
+    if (isTauri() && mail.attachments && mail.attachments.length > 0) {
+      const folder = currentLabel || currentFolder;
+      try {
+        setProgressTask({ label: "Adjuntando archivos para reenviar...", pct: 45 });
+        const loaded: { filename: string; content_base64: string; content_type: string; size: number }[] = [];
+        for (const att of mail.attachments) {
+          if (att.is_dangerous) continue;
+          const data = await fetchAttachmentData(folder, mail.uid, att.filename);
+          loaded.push({
+            filename: data.filename,
+            content_base64: data.base64_data,
+            content_type: data.content_type || "application/octet-stream",
+            size: data.size_bytes,
+          });
+        }
+        if (loaded.length > 0) setComposeFiles(loaded);
+      } catch (e: any) {
+        notify(`Aviso al reenviar adjuntos: ${e}`);
+      } finally {
+        setProgressTask(null);
+      }
+    }
+  }
+
+  async function handleForwardAsAttachment(mail: EmailRecord) {
+    const safeHtmlBody = mail.body_html
+      ? sanitizeEmailHtml(mail.body_html)
+      : `<pre style="font-family:sans-serif;white-space:pre-wrap;">${textToBasicHtml(mail.body_text || mail.snippet || "")}</pre>`;
+    const attListHtml =
+      mail.attachments && mail.attachments.length > 0
+        ? `<div style="font-size:12px;color:#4b5563;margin-top:4px;"><strong>Adjuntos originales:</strong> ${mail.attachments.map((a) => a.filename).join(", ")}</div>`
+        : "";
+    const docHtml = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${mail.subject}</title></head><body style="font-family:Segoe UI,Arial,sans-serif;padding:24px;color:#111827;"><div style="border-bottom:1px solid #d1d5db;padding-bottom:12px;margin-bottom:16px;"><h2 style="margin:0 0 8px 0;">${mail.subject}</h2><div style="font-size:13px;color:#4b5563;"><strong>De:</strong> ${mail.from_name} &lt;${mail.from_email}&gt;<br><strong>Para:</strong> ${mail.to_email}<br><strong>Fecha:</strong> ${mail.date_display}</div>${attListHtml}</div>${safeHtmlBody}</body></html>`;
+    const bytes = new TextEncoder().encode(docHtml);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    const b64 = btoa(bin);
+    const safeName = `Correo_${(mail.subject || "adjunto").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 36)}.html`;
+    const subj = mail.subject.toLowerCase().startsWith("fwd:") ? mail.subject : `Fwd: ${mail.subject}`;
+    openNewCompose("", subj, `\nAdjunto el correo original "${mail.subject}".`);
+    const files: { filename: string; content_base64: string; content_type: string; size: number }[] = [
+      {
+        filename: safeName,
+        content_base64: b64,
+        content_type: "text/html",
+        size: bytes.length,
+      },
+    ];
+    if (isTauri() && mail.attachments && mail.attachments.length > 0) {
+      const folder = currentLabel || currentFolder;
+      try {
+        setProgressTask({ label: "Adjuntando archivos del correo original...", pct: 45 });
+        for (const att of mail.attachments) {
+          if (att.is_dangerous) continue;
+          const data = await fetchAttachmentData(folder, mail.uid, att.filename);
+          files.push({
+            filename: data.filename,
+            content_base64: data.base64_data,
+            content_type: data.content_type || "application/octet-stream",
+            size: data.size_bytes,
+          });
+        }
+      } catch (e: any) {
+        notify(`Aviso al adjuntar archivos: ${e}`);
+      } finally {
+        setProgressTask(null);
+      }
+    }
+    setComposeFiles(files);
+  }
+
+  async function attachEmailToCompose(mail: EmailRecord) {
+    const folder = currentLabel || currentFolder;
+    let fullMail = mail;
+    if (isTauri() && !fullLoadedRef.current.has(`${folder}:${mail.uid}`) && !mail.body_html) {
+      try {
+        setProgressTask({ label: `Cargando correo "${mail.subject.slice(0, 28)}"...`, pct: 30 });
+        fullMail = await fetchEmailDetail(folder, mail.uid);
+        fullLoadedRef.current.add(`${folder}:${mail.uid}`);
+      } catch {
+        // continuar con los datos disponibles
+      }
+    }
+    const safeHtmlBody = fullMail.body_html
+      ? sanitizeEmailHtml(fullMail.body_html)
+      : `<pre style="font-family:sans-serif;white-space:pre-wrap;">${textToBasicHtml(fullMail.body_text || fullMail.snippet || "")}</pre>`;
+    const attListHtml =
+      fullMail.attachments && fullMail.attachments.length > 0
+        ? `<div style="font-size:12px;color:#4b5563;margin-top:4px;"><strong>Adjuntos originales:</strong> ${fullMail.attachments.map((a) => a.filename).join(", ")}</div>`
+        : "";
+    const docHtml = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${fullMail.subject}</title></head><body style="font-family:Segoe UI,Arial,sans-serif;padding:24px;color:#111827;"><div style="border-bottom:1px solid #d1d5db;padding-bottom:12px;margin-bottom:16px;"><h2 style="margin:0 0 8px 0;">${fullMail.subject}</h2><div style="font-size:13px;color:#4b5563;"><strong>De:</strong> ${fullMail.from_name} &lt;${fullMail.from_email}&gt;<br><strong>Para:</strong> ${fullMail.to_email}<br><strong>Fecha:</strong> ${fullMail.date_display}</div>${attListHtml}</div>${safeHtmlBody}</body></html>`;
+    const bytes = new TextEncoder().encode(docHtml);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    const b64 = btoa(bin);
+    const safeName = `Correo_${(fullMail.subject || "adjunto").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 36)}.html`;
+    const newFiles: { filename: string; content_base64: string; content_type: string; size: number }[] = [
+      {
+        filename: safeName,
+        content_base64: b64,
+        content_type: "text/html",
+        size: bytes.length,
+      },
+    ];
+    if (isTauri() && fullMail.attachments && fullMail.attachments.length > 0) {
+      try {
+        setProgressTask({ label: "Adjuntando archivos del correo arrastrado...", pct: 60 });
+        for (const att of fullMail.attachments) {
+          if (att.is_dangerous) continue;
+          const data = await fetchAttachmentData(folder, fullMail.uid, att.filename);
+          newFiles.push({
+            filename: data.filename,
+            content_base64: data.base64_data,
+            content_type: data.content_type || "application/octet-stream",
+            size: data.size_bytes,
+          });
+        }
+      } catch (e: any) {
+        notify(`Aviso al adjuntar archivos: ${e}`);
+      }
+    }
+    setProgressTask(null);
+    setComposeFiles((prev) => {
+      const merged = [...prev];
+      for (const nf of newFiles) {
+        if (!merged.some((p) => p.filename === nf.filename && p.size === nf.size)) {
+          merged.push(nf);
+        }
+      }
+      return merged;
+    });
+    notify(`📎 Correo "${fullMail.subject}" adjuntado`);
+  }
+
+  async function handleMarkAsSpam(mail: EmailRecord) {
+    setEmails((prev) => prev.filter((x) => x.uid !== mail.uid));
+    if (selectedUid === mail.uid) {
+      setReadingFull(false);
+    }
+    if (isTauri()) {
+      setProgressTask({ label: "Marcando como Spam en Gmail...", pct: 60 });
+      try {
+        await moveEmailToLabel(currentLabel || currentFolder, mail.uid, "spam");
+        getUnreadCounts().then(setUnreadCounts).catch(() => {});
+      } catch (e: any) {
+        notify(`Error marcando como Spam: ${e}`);
+      } finally {
+        setTimeout(() => setProgressTask(null), 600);
+      }
+    }
+    notify("🚫 Correo marcado como Spam");
+  }
+
+  async function handleMoveToLabel(uid: number, labelId: string) {
+    setEmails((prev) => prev.filter((x) => x.uid !== uid));
+    if (isTauri()) {
+      setProgressTask({ label: `Moviendo correo a "${labelId}"...`, pct: 60 });
+      await moveEmailToLabel(currentLabel || currentFolder, uid, labelId).catch((e) =>
+        notify(`Error moviendo: ${e}`)
+      );
+      setTimeout(() => setProgressTask(null), 800);
+    }
+    notify(`✓ Movido a "${labelId}" en Gmail`);
+  }
+
+  async function handleCreateLabel() {
+    const clean = newLabelName.trim();
+    if (!clean) return;
+    if (isTauri()) {
+      try {
+        setProgressTask({ label: `Creando etiqueta "${clean}" en Gmail...`, pct: 60 });
+        await createGmailLabel(clean);
+      } catch (e: any) {
+        notify(`Error creando etiqueta: ${e}`);
+        setProgressTask(null);
+        return;
+      }
+    }
+    setLabels((prev) => [...prev, { id: clean, name: clean, color: "#16a34a", synced: true }]);
+    setNewLabelName("");
+    setShowNewLabel(false);
+    setTimeout(() => setProgressTask(null), 800);
+    notify(`✓ Etiqueta "${clean}" creada en Gmail`);
+  }
+
+  async function handleSend() {
+    if (!composeTo.trim()) return notify("Ingresá un destinatario");
+    sendingRef.current = true;
+    lastActivityRef.current = Date.now();
+    setSending(true);
+    setProgressTask({ label: `Enviando por ${config.smtp_host} (${config.smtp_port})...`, pct: 45 });
+    try {
+      const plainText = composeEditorRef.current ? composeEditorRef.current.innerText : composeBody;
+      const htmlBody = composeEditorRef.current ? composeEditorRef.current.innerHTML : composeBodyHtml;
+      if (isTauri()) {
+        await sendEmail({
+          to: composeTo.trim(),
+          cc: composeCc.trim(),
+          bcc: composeBcc.trim(),
+          subject: composeSubject.trim() || "(Sin asunto)",
+          body: plainText,
+          body_html: htmlBody || undefined,
+          attachments: composeFiles.map((f) => ({
+            filename: f.filename,
+            content_base64: f.content_base64,
+            content_type: f.content_type,
+          })),
+        });
+      }
+      setProgressTask({ label: "Guardando copia en [Gmail]/Enviados...", pct: 100 });
+      discardActiveDraft();
+      notify("✓ Enviado por Allytech SMTP y guardado en [Gmail]/Enviados");
+    } catch (e: any) {
+      notify(`Error enviando: ${e}`);
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+      setTimeout(() => {
+        if (!syncingRef.current) setProgressTask(null);
+      }, 1500);
+    }
+  }
+
+  function handleAttachFiles(fileList: FileList | null) {
+    if (!fileList) return;
+    Array.from(fileList).forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = String(reader.result || "");
+        const b64 = res.includes(",") ? res.split(",")[1] : res;
+        setComposeFiles((prev) => {
+          if (prev.some((p) => p.filename === file.name && p.size === file.size)) {
+            return prev;
+          }
+          return [
+            ...prev,
+            {
+              filename: file.name,
+              content_base64: b64,
+              content_type: file.type || "application/octet-stream",
+              size: file.size,
+            },
+          ];
+        });
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function openSideApp(app: "calendar" | "contacts" | "tasks") {
+    if (sideApp === app) {
+      setSideApp(null);
+      return;
+    }
+    setSideApp(app);
+    if (!isTauri()) return;
+    try {
+      if (app === "contacts") setContacts(await getGoogleContacts());
+      if (app === "calendar") setCalendarEvents(await getGoogleCalendar());
+      if (app === "tasks") setTasks(await getGoogleTasks());
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  function exportEml(mail: EmailRecord) {
+    const eml = [
+      `From: ${mail.from_name} <${mail.from_email}>`,
+      `To: ${mail.to_email}`,
+      `Subject: ${mail.subject}`,
+      `Date: ${mail.date_display}`,
+      `MIME-Version: 1.0`,
+      `Content-Type: text/plain; charset=UTF-8`,
+      ``,
+      mail.body_text,
+    ].join("\r\n");
+    const blob = new Blob([eml], { type: "message/rfc822" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${mail.subject.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 40)}.eml`;
+    a.click();
+    URL.revokeObjectURL(url);
+    notify("✓ Guardado en formato .eml");
+  }
+
+  return (
+    <div
+      className="h-screen flex flex-col overflow-hidden bg-[var(--background)] text-[var(--foreground)]"
+      onClick={() => {
+        setCtxMenu(null);
+        setShowSelectMenu(false);
+        setShowViewMenu(false);
+        setShowSortMenu(false);
+        setLabelMenuId(null);
+      }}
+    >
+      {/* PRO STARTUP SPLASH & FIRST-TIME WINDOWS-STYLE CIRCULAR SYNC */}
+      {(splashStage !== "hidden" || initialSyncState) && (
+        <div
+          className={`fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[var(--background)] transition-all duration-500 ${
+            !initialSyncState && splashStage === "fading" ? "opacity-0 scale-105 pointer-events-none" : "opacity-100 scale-100"
+          }`}
+        >
+          <div className="relative flex flex-col items-center gap-5">
+            <div
+              className="absolute -top-6 w-36 h-36 rounded-full blur-3xl bg-[var(--primary)]/30 pointer-events-none"
+              style={{ animation: "splashGlow 2s ease-in-out infinite" }}
+            />
+            {initialSyncState ? (
+              <div className="relative w-28 h-28 flex items-center justify-center">
+                <svg className="w-28 h-28 -rotate-90" viewBox="0 0 100 100">
+                  <circle cx="50" cy="50" r="42" stroke="var(--border)" strokeWidth="7" fill="none" />
+                  <circle
+                    cx="50"
+                    cy="50"
+                    r="42"
+                    stroke="var(--primary)"
+                    strokeWidth="7"
+                    fill="none"
+                    strokeLinecap="round"
+                    strokeDasharray={264}
+                    strokeDashoffset={264 - (264 * initialSyncState.pct) / 100}
+                    className="transition-all duration-500"
+                  />
+                </svg>
+                <span className="absolute text-lg font-bold font-mono text-[var(--foreground)]">
+                  {initialSyncState.pct}%
+                </span>
+              </div>
+            ) : (
+              <div
+                className="relative w-20 h-20 rounded-2xl bg-[var(--card)] border border-[var(--border)] shadow-2xl flex items-center justify-center"
+                style={{ animation: "splashPop 0.65s cubic-bezier(0.22, 1, 0.36, 1) both" }}
+              >
+                <svg className="w-11 h-11" viewBox="0 0 24 24" fill="none">
+                  <path d="M2 6.5V18a2 2 0 002 2h3V11.5L2 7.8V6.5z" fill="#4285F4" />
+                  <path d="M22 6.5V18a2 2 0 01-2 2h-3V11.5l5-3.7V6.5z" fill="#34A853" />
+                  <path d="M17 11.5V20h-10v-8.5l5 3.7 5-3.7z" fill="#FBBC05" opacity="0.22" />
+                  <path d="M22 6.5L12 13.8 2 6.5A2 2 0 014 4h.5L12 9.5 19.5 4H20a2 2 0 012 2.5z" fill="#EA4335" />
+                </svg>
+              </div>
+            )}
+            <div
+              className="text-center space-y-1"
+              style={{ animation: "splashFadeUp 0.6s ease-out 0.2s both" }}
+            >
+              <div className="text-xl font-bold tracking-tight text-[var(--foreground)]">
+                Putruele Mail
+              </div>
+              <div className="text-xs text-[var(--muted-foreground)] tracking-wide">
+                {initialSyncState ? initialSyncState.step : `${companyName} • Cliente Corporativo`}
+              </div>
+            </div>
+            {!initialSyncState && (
+              <div
+                className="w-44 h-1 rounded-full bg-[var(--border)] overflow-hidden"
+                style={{ animation: "splashFadeUp 0.5s ease-out 0.35s both" }}
+              >
+                <div
+                  className="h-full w-1/2 rounded-full bg-[var(--primary)]"
+                  style={{ animation: "splashBar 1.1s ease-in-out infinite" }}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* HEADER */}
+      <header className="px-3 py-2 flex items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
+          {/* Gmail SVG */}
+          <svg className="w-7 h-7 shrink-0" viewBox="0 0 24 24" fill="none">
+            <path d="M2 6.5V18a2 2 0 002 2h3V11.5L2 7.8V6.5z" fill="#4285F4" />
+            <path d="M22 6.5V18a2 2 0 01-2 2h-3V11.5l5-3.7V6.5z" fill="#34A853" />
+            <path d="M17 11.5V20h-10v-8.5l5 3.7 5-3.7z" fill="#FBBC05" opacity="0.15" />
+            <path d="M22 6.5L12 13.8 2 6.5A2 2 0 014 4h.5L12 9.5 19.5 4H20a2 2 0 012 2.5z" fill="#EA4335" />
+          </svg>
+          <span className="h-6 w-px bg-[var(--border)]" />
+          {/* Logo U2 Putruele Hnos */}
+          {(() => {
+            const isWorking = syncing || Boolean(progressTask) || Boolean(bgStatus) || loadingMailDetail;
+            return (
+              <div
+                className="flex items-center gap-2"
+                title={isWorking ? progressTask?.label || bgStatus || "Trabajando..." : companyName}
+              >
+                <div className="relative w-9 h-9 rounded-xl flex items-center justify-center shrink-0">
+                  {isWorking && (
+                    <div
+                      className="absolute inset-0 rounded-xl p-[2px]"
+                      style={{
+                        background: "conic-gradient(from 0deg, #9333ea, #22c55e, #3b82f6, rgba(147,51,234,0.15) 75%)",
+                        animation: "logoOrbitSpin 1.15s linear infinite",
+                      }}
+                    />
+                  )}
+                  <div
+                    className={`relative w-full h-full rounded-[10px] flex items-center justify-center transition-all ${
+                      isWorking ? "scale-[0.88] bg-[var(--card)] shadow-inner" : ""
+                    }`}
+                    style={
+                      isWorking
+                        ? undefined
+                        : { background: "rgba(126,34,206,0.08)", border: "1px solid rgba(126,34,206,0.24)" }
+                    }
+                  >
+                    <svg
+                      className="w-5 h-5"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      style={isWorking ? { animation: "logoBreath 1.4s ease-in-out infinite" } : undefined}
+                    >
+                      <path d="M7 19V6.5H11.5C13.8 6.5 15.2 7.8 15.2 9.8C15.2 11.8 13.8 13.2 11.5 13.2H7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                      <path d="M16.5 6.5C16.5 5 17.7 4 19.2 4C19.2 5.5 18 6.5 16.5 6.5Z" fill="#16a34a" fillOpacity="0.35" stroke="#16a34a" strokeWidth="1.1" />
+                      <circle cx="15.2" cy="14.2" r="1.7" fill="#7e22ce" fillOpacity="0.22" stroke="#7e22ce" strokeWidth="1.2" />
+                      <circle cx="18.6" cy="14.2" r="1.7" fill="#7e22ce" fillOpacity="0.22" stroke="#7e22ce" strokeWidth="1.2" />
+                      <circle cx="16.9" cy="17.2" r="1.7" fill="#7e22ce" fillOpacity="0.3" stroke="#7e22ce" strokeWidth="1.2" />
+                    </svg>
+                  </div>
+                  {isWorking && (
+                    <span className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                      <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500 border border-[var(--background)]" />
+                    </span>
+                  )}
+                </div>
+                <div className="leading-tight">
+                  <div className="text-sm font-semibold flex items-center gap-1.5">
+                    <span>{companyName}</span>
+                    {isWorking && (
+                      <span className="text-[10px] font-medium px-1.5 py-0.2 rounded-full bg-purple-500/15 text-purple-400 animate-pulse">
+                        Sincronizando
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs text-[var(--muted-foreground)]">{config.smtp_email || "Configurar SMTP"}</div>
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+
+        {/* Search Bar */}
+        <div ref={searchContainerRef} className="flex-1 max-w-2xl relative">
+          <div className={`flex items-center bg-[var(--card)] border rounded-full px-3.5 py-2 transition ${showAdvSearch || hasActiveAdvFilters ? "border-[var(--primary)] ring-1 ring-[var(--primary)]/30" : "border-[var(--border)]"}`}>
+            <span className="text-[var(--muted-foreground)] mr-2.5 text-sm">🔍</span>
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") setShowAdvSearch(false);
+              }}
+              placeholder="Buscar correo"
+              className="w-full bg-transparent text-sm focus:outline-none"
+            />
+            {(searchQuery || hasActiveAdvFilters) && (
+              <button
+                onClick={clearAdvSearch}
+                className="text-xs px-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                title="Limpiar búsqueda y filtros"
+              >
+                ✕
+              </button>
+            )}
+            <button
+              onClick={() => setShowAdvSearch((v) => !v)}
+              className={`relative p-1 rounded hover:bg-[var(--secondary)] text-xs transition ${
+                showAdvSearch || hasActiveAdvFilters ? "text-[var(--primary)] bg-[var(--primary)]/10" : "text-[var(--muted-foreground)]"
+              }`}
+              title="Opciones de búsqueda avanzada"
+            >
+              ⚙️
+              {hasActiveAdvFilters && (
+                <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--primary)]" />
+              )}
+            </button>
+          </div>
+
+          {showAdvSearch && (
+            <div className="absolute left-0 right-0 top-full mt-2 z-50 bg-[var(--card)] border border-[var(--border)] rounded-2xl shadow-2xl p-4 space-y-3 text-xs">
+              <div className="flex items-center justify-between border-b border-[var(--border)] pb-2">
+                <span className="font-semibold text-sm">Búsqueda avanzada</span>
+                <button
+                  onClick={() => setShowAdvSearch(false)}
+                  className="text-[var(--muted-foreground)] hover:text-[var(--foreground)] px-1.5 py-0.5 rounded"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="flex flex-col gap-1">
+                  <span className="text-[var(--muted-foreground)]">De</span>
+                  <input
+                    type="text"
+                    value={advFrom}
+                    onChange={(e) => setAdvFrom(e.target.value)}
+                    placeholder="Nombre o correo del remitente"
+                    className="px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] focus:border-[var(--primary)] focus:outline-none"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[var(--muted-foreground)]">Para</span>
+                  <input
+                    type="text"
+                    value={advTo}
+                    onChange={(e) => setAdvTo(e.target.value)}
+                    placeholder="Destinatario"
+                    className="px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] focus:border-[var(--primary)] focus:outline-none"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 sm:col-span-2">
+                  <span className="text-[var(--muted-foreground)]">Asunto</span>
+                  <input
+                    type="text"
+                    value={advSubject}
+                    onChange={(e) => setAdvSubject(e.target.value)}
+                    placeholder="Palabras en el asunto"
+                    className="px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] focus:border-[var(--primary)] focus:outline-none"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[var(--muted-foreground)]">Contiene las palabras</span>
+                  <input
+                    type="text"
+                    value={advHasWords}
+                    onChange={(e) => setAdvHasWords(e.target.value)}
+                    placeholder="Texto en cuerpo o adjuntos"
+                    className="px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] focus:border-[var(--primary)] focus:outline-none"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[var(--muted-foreground)]">No contiene</span>
+                  <input
+                    type="text"
+                    value={advNotWords}
+                    onChange={(e) => setAdvNotWords(e.target.value)}
+                    placeholder="Excluir correos con..."
+                    className="px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] focus:border-[var(--primary)] focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="flex flex-col gap-1">
+                  <span className="text-[var(--muted-foreground)]">Buscar en</span>
+                  <select
+                    value={advFolder}
+                    onChange={(e) => setAdvFolder(e.target.value)}
+                    className="px-2.5 py-1.5 rounded-lg bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] focus:border-[var(--primary)] focus:outline-none"
+                  >
+                    <option value="current">Carpeta actual</option>
+                    <option value="all">Todos los correos</option>
+                    <option value="inbox">Recibidos</option>
+                    <option value="starred">Destacados</option>
+                    <option value="sent">Enviados</option>
+                    <option value="drafts">Borradores</option>
+                    <option value="archived">Archivados</option>
+                    <option value="spam">Spam</option>
+                    <option value="trash">Papelera</option>
+                    {labels.map((l) => (
+                      <option key={l.id} value={l.id}>
+                        Etiqueta: {l.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-[var(--muted-foreground)]">Intervalo de fechas</span>
+                  <select
+                    value={advDateRange}
+                    onChange={(e) => setAdvDateRange(e.target.value)}
+                    className="px-2.5 py-1.5 rounded-lg bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] focus:border-[var(--primary)] focus:outline-none"
+                  >
+                    <option value="any">Cualquier fecha</option>
+                    <option value="1d">Último día</option>
+                    <option value="7d">Últimos 7 días</option>
+                    <option value="30d">Último mes</option>
+                    <option value="90d">Últimos 3 meses</option>
+                    <option value="365d">Último año</option>
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-[var(--muted-foreground)]">Estado</span>
+                  <select
+                    value={advReadStatus}
+                    onChange={(e) => setAdvReadStatus(e.target.value)}
+                    className="px-2.5 py-1.5 rounded-lg bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] focus:border-[var(--primary)] focus:outline-none"
+                  >
+                    <option value="all">Todos</option>
+                    <option value="unread">Solo no leídos</option>
+                    <option value="read">Solo leídos</option>
+                    <option value="starred">Solo destacados</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-[var(--border)]">
+                <label className="flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={advHasAttachment}
+                    onChange={(e) => setAdvHasAttachment(e.target.checked)}
+                    className="rounded accent-[var(--primary)]"
+                  />
+                  <span>Tiene archivos adjuntos</span>
+                </label>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={clearAdvSearch}
+                    className="px-3 py-1.5 rounded-lg border border-[var(--border)] hover:bg-[var(--secondary)]"
+                  >
+                    Limpiar
+                  </button>
+                  <button
+                    onClick={() => {
+                      setCurrentPage(0);
+                      setShowAdvSearch(false);
+                    }}
+                    className="px-4 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold hover:opacity-90"
+                  >
+                    Buscar ({filteredEmails.length})
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Status & Settings */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={() => { setSettingsTab("smtp"); setShowSettings(true); }}
+            className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--card)] border border-[var(--border)] text-xs"
+          >
+            <span className={`w-2.5 h-2.5 rounded-full ${config.gmail_email ? "bg-[var(--success)]" : "bg-[var(--warning)]"}`} />
+            <span>{config.gmail_email ? "Activo" : "Sin configurar"}</span>
+            <span className="text-[var(--muted-foreground)]">• {config.smtp_host}</span>
+          </button>
+          <button
+            onClick={() => {
+              const url = "https://gemini.google.com/app?hl=es";
+              if (isTauri()) {
+                openExternalUrl(url).catch(() => openPathInOs(url, false).catch(() => window.open(url, "_blank")));
+              } else {
+                window.open(url, "_blank");
+              }
+            }}
+            title="Abrir Gemini"
+            className="w-8 h-8 rounded-full border border-[var(--border)] bg-[var(--card)] hover:border-blue-400/70 hover:bg-[var(--secondary)] flex items-center justify-center shrink-0 transition shadow-sm"
+          >
+            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none">
+              <defs>
+                <linearGradient id="geminiSparkle" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#EA4335" />
+                  <stop offset="35%" stopColor="#FBBC05" />
+                  <stop offset="68%" stopColor="#34A853" />
+                  <stop offset="100%" stopColor="#4285F4" />
+                </linearGradient>
+              </defs>
+              <path
+                d="M12 2C12.7 7.3 16.7 11.3 22 12C16.7 12.7 12.7 16.7 12 22C11.3 16.7 7.3 12.7 2 12C7.3 11.3 11.3 7.3 12 2Z"
+                fill="url(#geminiSparkle)"
+              />
+            </svg>
+          </button>
+          <button
+            onClick={() => setShowSettings(true)}
+            className="px-3 py-1.5 rounded-full border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-xs font-medium"
+          >
+            Configurar
+          </button>
+          <div className="relative">
+            <button
+              onClick={() => setShowAvatarMenu((v) => !v)}
+              title={config.gmail_email || config.smtp_email || "Perfil de usuario"}
+              className="w-8 h-8 rounded-full border-2 border-[var(--border)] hover:border-[var(--primary)] overflow-hidden flex items-center justify-center bg-gradient-to-br from-purple-600 to-blue-600 text-white text-xs font-bold shrink-0 transition"
+            >
+              {userAvatarUrl ? (
+                <img src={userAvatarUrl} alt="Perfil" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+              ) : (
+                <span>
+                  {((config.smtp_display_name || config.gmail_email || config.smtp_email || "P").trim()[0] || "P").toUpperCase()}
+                </span>
+              )}
+            </button>
+            {showAvatarMenu && (
+              <div className="absolute right-0 top-full mt-2 z-50 w-72 bg-[var(--card)] border border-[var(--border)] rounded-2xl shadow-2xl p-3.5 text-xs space-y-2.5">
+                <div className="flex items-center gap-2.5 pb-2 border-b border-[var(--border)]">
+                  <div className="w-10 h-10 rounded-full border border-[var(--border)] overflow-hidden flex items-center justify-center bg-gradient-to-br from-purple-600 to-blue-600 text-white font-bold shrink-0">
+                    {userAvatarUrl ? (
+                      <img src={userAvatarUrl} alt="Perfil" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                    ) : (
+                      <span>{((config.smtp_display_name || config.gmail_email || "P").trim()[0] || "P").toUpperCase()}</span>
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold truncate">{config.smtp_display_name || companyName}</div>
+                    <div className="text-[11px] text-[var(--muted-foreground)] truncate">{config.gmail_email || config.smtp_email}</div>
+                  </div>
+                  <button onClick={() => setShowAvatarMenu(false)} className="text-[var(--muted-foreground)] hover:text-[var(--foreground)]">✕</button>
+                </div>
+                <label className="w-full flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--background)] hover:bg-[var(--secondary)] border border-[var(--border)] cursor-pointer transition">
+                  <span>📷</span>
+                  <span>Elegir foto desde mi PC</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        const dataUrl = String(reader.result || "");
+                        const email = (config.gmail_email || config.smtp_email || "").trim().toLowerCase();
+                        setUserAvatarUrl(dataUrl);
+                        if (email) localStorage.setItem(`pm_avatar_${email}`, dataUrl);
+                        setShowAvatarMenu(false);
+                        notify("✓ Foto de perfil actualizada");
+                      };
+                      reader.readAsDataURL(file);
+                    }}
+                  />
+                </label>
+                <button
+                  onClick={async () => {
+                    if (!config.oauth_access_token) {
+                      setShowAvatarMenu(false);
+                      setSettingsTab("gmail");
+                      setShowSettings(true);
+                      notify("Para traer la foto automática de Gmail iniciá sesión con Google (OAuth 2.0)");
+                      return;
+                    }
+                    const pic = await getUserAvatar().catch(() => null);
+                    if (pic) {
+                      const email = (config.gmail_email || config.smtp_email || "").trim().toLowerCase();
+                      setUserAvatarUrl(pic);
+                      if (email) localStorage.setItem(`pm_avatar_${email}`, pic);
+                      notify("✓ Foto sincronizada desde Gmail");
+                    } else {
+                      notify("No se pudo obtener la foto de Google (verificá OAuth 2.0)");
+                    }
+                    setShowAvatarMenu(false);
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--background)] hover:bg-[var(--secondary)] border border-[var(--border)] text-left transition"
+                >
+                  <span>🔄</span>
+                  <span>Traer foto de Gmail (OAuth 2.0)</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* BODY */}
+      <div className="flex-1 flex min-h-0 px-2 pb-2 gap-2 overflow-hidden">
+        {/* SIDEBAR */}
+        <aside className="w-56 shrink-0 flex flex-col gap-3 py-1 pr-1 overflow-y-auto">
+          <div className="px-1">
+            <button
+              onClick={() => openNewCompose()}
+              className="inline-flex items-center gap-2.5 px-5 py-3 rounded-2xl bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold text-sm shadow-md"
+            >
+              ✏️ <span>Redactar</span>
+            </button>
+          </div>
+
+          <nav className="space-y-0.5 text-xs">
+            {[
+              { id: "inbox", name: "Recibidos", icon: "📥" },
+              { id: "starred", name: "Destacados", icon: "☆" },
+              { id: "sent", name: "Enviados", icon: "➤" },
+              { id: "drafts", name: "Borradores", icon: "📄" },
+              { id: "archived", name: "Archivados", icon: "📦" },
+              { id: "spam", name: "Spam", icon: "🚫" },
+              { id: "trash", name: "Papelera", icon: "🗑️" },
+            ].map((f) => {
+              const badgeCount = f.id === "drafts" ? localDrafts.length + (unreadCounts[f.id] || 0) : (unreadCounts[f.id] || 0);
+              const isSpamFlare = f.id === "spam" && badgeCount > 0;
+              return (
+              <button
+                key={f.id}
+                onClick={() => { setCurrentFolder(f.id); setCurrentLabel(null); setReadingFull(false); setCurrentPage(0); if (isTauri()) handleSync(f.id); }}
+                className={`w-full flex items-center gap-3 px-4 py-2 rounded-full transition ${
+                  !currentLabel && currentFolder === f.id
+                    ? isSpamFlare
+                      ? "bg-red-500/20 text-red-400 font-semibold border border-red-500/40"
+                      : "bg-[var(--primary)]/20 font-semibold"
+                    : isSpamFlare
+                    ? "bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/30 font-semibold"
+                    : "hover:bg-[var(--secondary)] text-[var(--muted-foreground)]"
+                }`}
+              >
+                <span>{f.icon}</span>
+                <span className="flex-1 text-left truncate flex items-center gap-2">
+                  <span>{f.name}</span>
+                  {isSpamFlare && (
+                    <span className="relative flex h-2.5 w-2.5 shrink-0" title="Hay correos en Spam">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-orange-400 opacity-85" />
+                      <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.9)]" />
+                    </span>
+                  )}
+                </span>
+                {badgeCount > 0 && (
+                  <span
+                    className={`ml-auto text-[11px] font-bold px-1.5 py-0.5 rounded-full ${
+                      isSpamFlare
+                        ? "bg-red-500 text-white shadow-sm animate-pulse"
+                        : "bg-[var(--primary)]/20 text-[var(--primary)]"
+                    }`}
+                  >
+                    {badgeCount}
+                  </span>
+                )}
+              </button>
+              );
+            })}
+          </nav>
+
+          <div className="pt-2">
+            <div className="flex items-center justify-between px-3 mb-1.5">
+              <span className="text-sm font-medium">Etiquetas</span>
+              <button
+                onClick={() => setShowNewLabel(true)}
+                className="p-1 rounded-full hover:bg-[var(--secondary)] text-sm font-bold"
+                title="Crear etiqueta nueva"
+              >
+                +
+              </button>
+            </div>
+            <nav className="space-y-0.5 text-xs">
+              {labels
+                .filter((l) => {
+                  if (!l.synced) return false;
+                  const mode = labelPrefs[l.id]?.showMode || "show";
+                  if (showHiddenLabels) return true;
+                  if (mode === "hide") return false;
+                  if (mode === "unread") return (unreadCounts[l.id] || 0) > 0;
+                  return true;
+                })
+                .map((l) => {
+                  const pref = labelPrefs[l.id] || {};
+                  const dotColor = pref.color || l.color;
+                  const showMode = pref.showMode || "show";
+                  return (
+                    <div key={l.id} className="relative group">
+                      <div
+                        onClick={() => { setCurrentLabel(l.id); setReadingFull(false); setCurrentPage(0); if (isTauri()) handleSync(l.id); }}
+                        onDragOver={(e) => e.preventDefault()}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const uid = Number(e.dataTransfer.getData("text/plain"));
+                          if (uid) handleMoveToLabel(uid, l.id);
+                        }}
+                        className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-full transition cursor-pointer ${
+                          currentLabel === l.id ? "bg-[var(--primary)]/20 font-semibold" : "hover:bg-[var(--secondary)]"
+                        }`}
+                      >
+                        <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: dotColor }} />
+                        <span className="truncate flex-1 text-left">{l.name}</span>
+                        {(unreadCounts[l.id] || 0) > 0 && (
+                          <span className="text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-[var(--primary)]/20 text-[var(--primary)]">
+                            {unreadCounts[l.id]}
+                          </span>
+                        )}
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setLabelMenuId(labelMenuId === l.id ? null : l.id);
+                          }}
+                          className="opacity-0 group-hover:opacity-100 px-1 rounded hover:bg-[var(--background)] text-[var(--muted-foreground)] font-bold"
+                          title="Opciones de etiqueta"
+                        >
+                          ⋮
+                        </button>
+                      </div>
+                      {labelMenuId === l.id && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="fixed left-52 z-50 w-56 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-2 text-xs space-y-1"
+                        >
+                          <div className="px-3 py-1">
+                            <div className="text-[11px] text-[var(--muted-foreground)] mb-1.5">Color de la etiqueta</div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {["#10b981", "#3b82f6", "#8b5cf6", "#ef4444", "#f59e0b", "#ec4899", "#14b8a6", "#71717a"].map((c) => (
+                                <button
+                                  key={c}
+                                  onClick={() => setLabelPrefs((p) => ({ ...p, [l.id]: { ...p[l.id], color: c } }))}
+                                  className={`w-4 h-4 rounded-full border ${dotColor === c ? "ring-2 ring-[var(--primary)]" : "border-white/20"}`}
+                                  style={{ background: c }}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                          <div className="border-t border-[var(--border)] my-1" />
+                          <div className="px-3 py-0.5 text-[11px] text-[var(--muted-foreground)]">En la lista de etiquetas</div>
+                          {(
+                            [
+                              ["show", "Mostrar"],
+                              ["unread", "Mostrar si hay sin leer"],
+                              ["hide", "Ocultar"],
+                            ] as const
+                          ).map(([mode, txt]) => (
+                            <button
+                              key={mode}
+                              onClick={() => {
+                                setLabelPrefs((p) => ({ ...p, [l.id]: { ...p[l.id], showMode: mode } }));
+                                setLabelMenuId(null);
+                              }}
+                              className="w-full text-left px-3 py-1 hover:bg-[var(--secondary)] flex items-center gap-2"
+                            >
+                              <span className="w-3">{showMode === mode ? "✓" : ""}</span>
+                              <span>{txt}</span>
+                            </button>
+                          ))}
+                          <div className="border-t border-[var(--border)] my-1" />
+                          <button
+                            onClick={async () => {
+                              setLabelMenuId(null);
+                              const nuevo = window.prompt("Nuevo nombre de la etiqueta:", l.name);
+                              if (!nuevo || !nuevo.trim() || nuevo.trim() === l.name) return;
+                              try {
+                                if (isTauri()) {
+                                  await renameGmailLabel(l.id, nuevo.trim());
+                                  const refreshed = await syncLabels();
+                                  setLabels(refreshed);
+                                } else {
+                                  setLabels((prev) => prev.map((x) => (x.id === l.id ? { ...x, id: nuevo.trim(), name: nuevo.trim() } : x)));
+                                }
+                                notify(`✓ Etiqueta renombrada a "${nuevo.trim()}" en Gmail`);
+                              } catch (e: any) {
+                                notify(`Error renombrando: ${e}`);
+                              }
+                            }}
+                            className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)]"
+                          >
+                            ✏️ Modificar
+                          </button>
+                          <button
+                            onClick={async () => {
+                              setLabelMenuId(null);
+                              if (!window.confirm(`¿Eliminar la etiqueta "${l.name}" también en Gmail web?`)) return;
+                              try {
+                                if (isTauri()) {
+                                  await deleteGmailLabel(l.id);
+                                  const refreshed = await syncLabels();
+                                  setLabels(refreshed);
+                                } else {
+                                  setLabels((prev) => prev.filter((x) => x.id !== l.id));
+                                }
+                                if (currentLabel === l.id) { setCurrentLabel(null); setCurrentFolder("inbox"); }
+                                notify(`✓ Etiqueta "${l.name}" eliminada de Gmail`);
+                              } catch (e: any) {
+                                notify(`Error eliminando: ${e}`);
+                              }
+                            }}
+                            className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)] text-[var(--error)]"
+                          >
+                            🗑️ Eliminar etiqueta
+                          </button>
+                          <button
+                            onClick={async () => {
+                              setLabelMenuId(null);
+                              const sub = window.prompt(`Nueva subetiqueta dentro de "${l.name}":`);
+                              if (!sub || !sub.trim()) return;
+                              const fullName = `${l.id}/${sub.trim()}`;
+                              try {
+                                if (isTauri()) {
+                                  await createGmailLabel(fullName);
+                                  const refreshed = await syncLabels();
+                                  setLabels(refreshed);
+                                } else {
+                                  setLabels((prev) => [...prev, { id: fullName, name: fullName, color: dotColor, synced: true }]);
+                                }
+                                notify(`✓ Subetiqueta "${fullName}" creada en Gmail`);
+                              } catch (e: any) {
+                                notify(`Error creando subetiqueta: ${e}`);
+                              }
+                            }}
+                            className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)]"
+                          >
+                            ➕ Añadir subetiqueta
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              {labels.some((l) => (labelPrefs[l.id]?.showMode || "show") !== "show") && (
+                <button
+                  onClick={() => setShowHiddenLabels(!showHiddenLabels)}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 text-[var(--muted-foreground)] hover:bg-[var(--secondary)] rounded-full"
+                >
+                  <span>{showHiddenLabels ? "˄" : "⌄"}</span>
+                  <span>{showHiddenLabels ? "Menos" : "Más"}</span>
+                </button>
+              )}
+            </nav>
+          </div>
+        </aside>
+
+        {/* MAIN CARD */}
+        <main className="flex-1 bg-[var(--card)] border border-[var(--border)] rounded-2xl flex flex-col min-w-0 overflow-hidden">
+          {/* Ribbon + Gmail Selection Toolbar */}
+          <div className="px-3 py-2 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-1.5 relative">
+              {/* Checkbox + Dropdown (Todo / Nada / Leído / No leído / Destacado / Sin destacar) */}
+              <div className="flex items-center border border-[var(--border)] rounded-lg bg-[var(--background)] px-1.5 py-1 gap-1">
+                <input
+                  type="checkbox"
+                  checked={filteredEmails.length > 0 && selectedUids.length === filteredEmails.length}
+                  onChange={(e) => selectByFilter(e.target.checked ? "all" : "none")}
+                  className="cursor-pointer"
+                  title="Seleccionar todos"
+                />
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowViewMenu(false);
+                    setShowSelectMenu(!showSelectMenu);
+                  }}
+                  className="px-1 hover:bg-[var(--secondary)] rounded text-[var(--muted-foreground)]"
+                  title="Opciones de selección"
+                >
+                  ▾
+                </button>
+              </div>
+              {showSelectMenu && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="absolute left-0 top-9 w-40 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-xl py-1 z-40 text-xs"
+                >
+                  {(
+                    [
+                      ["all", "Todo"],
+                      ["none", "Nada"],
+                      ["read", "Leído"],
+                      ["unread", "No leído"],
+                      ["starred", "Destacado"],
+                      ["unstarred", "Sin destacar"],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      onClick={() => selectByFilter(mode)}
+                      className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)]"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <button
+                onClick={() => handleSync()}
+                className="px-2.5 py-1 rounded hover:bg-[var(--secondary)] font-medium"
+                title="Sincronizar carpeta"
+              >
+                {syncing ? "Sincronizando..." : "🔄 Sincronizar"}
+              </button>
+
+              {selectedUids.length > 0 ? (
+                <>
+                  <span className="px-2 py-0.5 rounded-full bg-[var(--primary)]/20 text-[var(--primary)] font-semibold">
+                    {selectedUids.length} sel.
+                  </span>
+                  <button onClick={() => handleBulkAction("archive")} className="px-2 py-1 rounded hover:bg-[var(--secondary)]">📦 Archivar</button>
+                  <button onClick={() => handleBulkAction("delete")} className="px-2 py-1 rounded hover:bg-[var(--secondary)] text-[var(--error)]">🗑️ Eliminar</button>
+                  <button onClick={() => handleBulkAction("read")} className="px-2 py-1 rounded hover:bg-[var(--secondary)]">✉️ Leído</button>
+                  <button onClick={() => handleBulkAction("unread")} className="px-2 py-1 rounded hover:bg-[var(--secondary)]">📩 No leído</button>
+                </>
+              ) : (
+                selectedMail && (
+                  <>
+                    <button onClick={() => openNewCompose(selectedMail.from_email, "Re: " + selectedMail.subject)} className="px-2 py-1 rounded hover:bg-[var(--secondary)]" title="Responder">↩️ Responder</button>
+                    <button onClick={() => handleReplyAll(selectedMail)} className="px-2 py-1 rounded hover:bg-[var(--secondary)]" title="Responder a todos">↩️👥 A todos</button>
+                    <button onClick={() => handleForward(selectedMail)} className="px-2 py-1 rounded hover:bg-[var(--secondary)]" title="Reenviar">↪️ Reenviar</button>
+                    <button onClick={() => handleForwardAsAttachment(selectedMail)} className="px-2 py-1 rounded hover:bg-[var(--secondary)]" title="Reenviar como adjunto">📎 Reenviar como adjunto</button>
+                    {!currentLabel && currentFolder === "spam" ? (
+                      <button
+                        onClick={() => handleNotSpam(selectedMail)}
+                        className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+                      >
+                        ✓ No es spam
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => handleMarkAsSpam(selectedMail)}
+                        className="px-2 py-1 rounded hover:bg-[var(--secondary)] text-amber-400"
+                        title="Marcar como Spam"
+                      >
+                        🚫 Spam
+                      </button>
+                    )}
+                    <button onClick={() => handleArchive(selectedMail)} className="px-2 py-1 rounded hover:bg-[var(--secondary)]">📦 Archivar</button>
+                    <button onClick={() => handleDelete(selectedMail)} className="px-2 py-1 rounded hover:bg-[var(--secondary)] text-[var(--error)]">🗑️ Eliminar</button>
+                  </>
+                )
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 relative">
+              <div className="hidden md:flex items-center gap-1 text-[var(--muted-foreground)]">
+                <span>
+                  {filteredEmails.length > 0
+                    ? `${safePage * PAGE_SIZE + 1}–${Math.min((safePage + 1) * PAGE_SIZE, filteredEmails.length)} de ${filteredEmails.length}`
+                    : "0 elementos"}
+                </span>
+                <button
+                  onClick={() => setCurrentPage((p) => Math.max(0, p - 1))}
+                  disabled={safePage === 0}
+                  className="px-1.5 py-0.5 rounded hover:bg-[var(--secondary)] disabled:opacity-30"
+                  title="Página anterior"
+                >
+                  ‹
+                </button>
+                <button
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages - 1, p + 1))}
+                  disabled={safePage >= totalPages - 1}
+                  className="px-1.5 py-0.5 rounded hover:bg-[var(--secondary)] disabled:opacity-30"
+                  title="Página siguiente"
+                >
+                  ›
+                </button>
+              </div>
+              <div className="flex bg-[var(--background)] border border-[var(--border)] rounded-lg p-0.5">
+                {(["gmail", "outlook-right", "outlook-bottom"] as const).map((m) => (
+                  <button
+                    key={m}
+                    onClick={() => setLayoutMode(m)}
+                    className={`px-2 py-1 rounded ${layoutMode === m ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : "text-[var(--muted-foreground)]"}`}
+                  >
+                    {m === "gmail" ? "Lista Gmail" : m === "outlook-right" ? "Derecha" : "Abajo"}
+                  </button>
+                ))}
+              </div>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowSelectMenu(false);
+                  setShowViewMenu(false);
+                  setShowSortMenu(!showSortMenu);
+                }}
+                className="px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)]"
+                title="Ordenar correos"
+              >
+                ⇅ Ordenar ▾
+              </button>
+              {showSortMenu && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="absolute right-14 top-9 w-56 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-xl py-1.5 z-40 text-xs"
+                >
+                  {(
+                    [
+                      ["newest", "🕒 Más recientes primero"],
+                      ["oldest", "📅 Más antiguos primero"],
+                      ["by-month", "🗓️ Por meses (año)"],
+                      ["unread-first", "📩 Sin leer primero (agrupados)"],
+                      ["attachments-first", "📎 Con adjuntos primero"],
+                      ["sender-az", "👤 Remitente (A–Z)"],
+                      ["subject-az", "🔤 Asunto (A–Z)"],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      onClick={() => {
+                        setSortMode(mode);
+                        setShowSortMenu(false);
+                      }}
+                      className={`w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)] flex items-center justify-between ${
+                        sortMode === mode ? "text-[var(--primary)] font-semibold" : ""
+                      }`}
+                    >
+                      <span>{label}</span>
+                      {sortMode === mode && <span>✓</span>}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowSelectMenu(false);
+                  setShowSortMenu(false);
+                  setShowViewMenu(!showViewMenu);
+                }}
+                className="px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)]"
+              >
+                Vista
+              </button>
+              {showViewMenu && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="absolute right-0 top-9 w-64 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-xl p-3 z-40 space-y-3"
+                >
+                  <div>
+                    <div className="flex justify-between text-[var(--muted-foreground)] mb-1">
+                      <span>Panel de lectura:</span>
+                      <span className="font-mono font-semibold text-[var(--foreground)]">{paneSize}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={20}
+                      max={82}
+                      value={paneSize}
+                      onChange={(e) => setPaneSize(Number(e.target.value))}
+                      className="w-full accent-[var(--primary)] mb-1.5 cursor-pointer"
+                    />
+                    <div className="grid grid-cols-3 gap-1">
+                      {[45, 60, 75].map((p) => (
+                        <button key={p} onClick={() => setPaneSize(p)} className={`py-1 rounded border border-[var(--border)] ${paneSize === p ? "bg-[var(--primary)] text-white" : ""}`}>{p}%</button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[var(--muted-foreground)] mb-1">Tamaño de lista:</div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          ["compact", "Compacta"],
+                          ["normal", "Normal"],
+                          ["large", "Grande"],
+                        ] as const
+                      ).map(([d, label]) => (
+                        <button
+                          key={d}
+                          onClick={() => setListDensity(d)}
+                          className={`py-1 rounded border border-[var(--border)] ${listDensity === d ? "bg-[var(--primary)] text-white" : ""}`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[var(--muted-foreground)] mb-1">Colores:</div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {Object.keys(COLOR_THEMES).map((k) => (
+                        <button key={k} onClick={() => applyTheme(k)} className={`py-1 px-1 rounded border border-[var(--border)] truncate ${activeTheme === k ? "border-[var(--primary)]" : ""}`}>{k.split("-")[1]}</button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* List + Reading Pane */}
+          <div
+            ref={splitContainerRef}
+            className={`flex-1 flex min-h-0 overflow-hidden ${layoutMode === "outlook-bottom" ? "flex-col" : "flex-row"}`}
+          >
+            {!(readingFull && selectedMail) && (
+              <section
+                className="overflow-y-auto divide-y divide-[var(--border)] shrink-0"
+                style={{
+                  width: layoutMode === "outlook-right" ? `${100 - paneSize}%` : "100%",
+                  height: layoutMode === "outlook-bottom" ? `${100 - paneSize}%` : "auto",
+                }}
+              >
+                {/* Outlook-style Resizable Column Header */}
+                <div className="sticky top-0 z-10 bg-[var(--sidebar)] border-b border-[var(--border)] px-3 py-1 flex items-center gap-2 text-[11px] text-[var(--muted-foreground)] select-none">
+                  <span className="w-[54px] shrink-0" />
+                  <div
+                    className="shrink-0 flex items-center justify-between pr-1 font-medium"
+                    style={{ width: senderColWidth }}
+                  >
+                    <span className="truncate">{!currentLabel && currentFolder === "sent" ? "Destinatario" : "Remitente"}</span>
+                    <span
+                      onMouseDown={startSenderColResize}
+                      title="Arrastrá para cambiar el ancho de la columna"
+                      className="w-1.5 h-4 cursor-col-resize rounded bg-[var(--border)] hover:bg-[var(--primary)]"
+                    />
+                  </div>
+                  <span className="flex-1 truncate font-medium">Asunto / Vista previa</span>
+                  <span className="shrink-0 font-medium">Fecha</span>
+                </div>
+
+                {syncing && pagedEmails.length === 0 && (
+                  <div className="flex flex-col items-center justify-center py-16 gap-3 text-center">
+                    <div className="w-10 h-10 rounded-full border-2 border-[var(--primary)]/30 border-t-[var(--primary)] animate-spin" />
+                    <div className="text-sm font-semibold text-[var(--foreground)]">Sincronizando correos...</div>
+                    <div className="text-xs text-[var(--muted-foreground)]">Descargando cabeceras desde Gmail IMAP</div>
+                  </div>
+                )}
+
+                {pagedEmails.map((m, idx) => {
+                  const isImp = importantUids.includes(m.uid);
+                  const densityCls =
+                    listDensity === "compact"
+                      ? "py-1 text-[11px]"
+                      : listDensity === "large"
+                      ? "py-3 text-sm"
+                      : "py-2 text-xs";
+                  const groupLabel = getGroupLabel(m);
+                  const prevGroupLabel = idx > 0 ? getGroupLabel(pagedEmails[idx - 1]) : null;
+                  const showGroupHeader = groupLabel && groupLabel !== prevGroupLabel;
+                  return (
+                  <React.Fragment key={m.uid}>
+                    {showGroupHeader && (
+                      <div className="px-3 py-1.5 bg-[var(--sidebar)] border-t-2 border-[var(--primary)]/40 border-b border-[var(--border)] text-[11px] font-bold text-[var(--primary)] flex items-center justify-between">
+                        <span>{groupLabel}</span>
+                      </div>
+                    )}
+                  <div
+                    draggable
+                    onDragStart={(e) => e.dataTransfer.setData("text/plain", String(m.uid))}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setCtxMenu({ x: e.clientX, y: e.clientY, mail: m });
+                    }}
+                    onClick={() => handleOpenMail(m, layoutMode === "gmail")}
+                    onDoubleClick={() => handleOpenMail(m, true)}
+                    className={`px-3 ${densityCls} cursor-pointer hover:bg-[var(--secondary)]/60 flex items-center gap-2 ${
+                      m.uid === selectedUid
+                        ? "bg-[var(--primary)]/10"
+                        : m.unread
+                        ? "bg-[var(--card)]/75 border-l-2 border-l-[var(--primary)]"
+                        : ""
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={selectedUids.includes(m.uid)}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => {
+                        setSelectedUids((prev) =>
+                          e.target.checked ? [...prev, m.uid] : prev.filter((id) => id !== m.uid)
+                        );
+                      }}
+                      className="cursor-pointer shrink-0"
+                    />
+                    <button
+                      onClick={(e) => { e.stopPropagation(); toggleStar(m); }}
+                      title={m.starred ? "Quitar de Destacados" : "Marcar como Destacado"}
+                      className={`shrink-0 text-sm leading-none ${m.starred ? "text-amber-400" : "text-[var(--muted-foreground)]/50 hover:text-amber-400"}`}
+                    >
+                      {m.starred ? "★" : "☆"}
+                    </button>
+                    <button
+                      onClick={(e) => { e.stopPropagation(); toggleImportant(m.uid); }}
+                      title={isImp ? "Quitar marca de Importante" : "Marcar como Importante"}
+                      className={`shrink-0 text-xs font-bold leading-none px-0.5 rounded ${isImp ? "text-amber-400" : "text-[var(--muted-foreground)]/40 hover:text-amber-400"}`}
+                    >
+                      »
+                    </button>
+                    <span
+                      className={`shrink-0 truncate ${m.unread ? "font-bold text-[var(--foreground)]" : "font-normal text-[var(--foreground)]/80"}`}
+                      style={{ width: senderColWidth }}
+                    >
+                      {!currentLabel && currentFolder === "sent"
+                        ? `Para: ${
+                            (m.to_email || "")
+                              .split(",")
+                              .map((part) => {
+                                const trimmed = part.trim();
+                                const idx = trimmed.indexOf("<");
+                                if (idx > 0) return trimmed.slice(0, idx).replace(/["']/g, "").trim();
+                                return trimmed.replace(/[<>]/g, "");
+                              })
+                              .filter(Boolean)
+                              .join(", ") || "(Sin destinatario)"
+                          }`
+                        : m.from_name}
+                    </span>
+                    <div className="flex-1 min-w-0">
+                      <div className="truncate">
+                        {isSuspicious(m) && <span className="px-1.5 py-0.5 rounded bg-red-600 text-white mr-1.5">⚠️ Sospechoso</span>}
+                        <span className={m.unread ? "font-bold" : ""}>{m.subject}</span>
+                        <span className="text-[var(--muted-foreground)]"> — {m.snippet}</span>
+                      </div>
+                      {m.attachments && m.attachments.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 mt-1">
+                          {m.attachments.slice(0, 3).map((a, idx) => {
+                            const lower = a.filename.toLowerCase();
+                            const badge = lower.endsWith(".pdf")
+                              ? { txt: "PDF", cls: "bg-red-600 text-white" }
+                              : /\.(xlsx?|csv)$/i.test(lower)
+                              ? { txt: "XLS", cls: "bg-emerald-600 text-white" }
+                              : /\.(docx?)$/i.test(lower)
+                              ? { txt: "DOC", cls: "bg-blue-600 text-white" }
+                              : /\.(png|jpe?g|gif|webp|bmp)$/i.test(lower)
+                              ? { txt: "IMG", cls: "bg-rose-600 text-white" }
+                              : { txt: "FILE", cls: "bg-zinc-600 text-white" };
+                            return (
+                              <button
+                                key={`${a.filename}-${idx}`}
+                                disabled={a.is_dangerous || previewLoading}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (!a.is_dangerous && !previewLoading) handlePreviewAttachment(m, a.filename);
+                                }}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-[11px] max-w-[170px] ${
+                                  previewLoading ? "opacity-60 cursor-wait" : ""
+                                }`}
+                                title={a.filename}
+                              >
+                                {previewLoading && previewLoadingName === a.filename ? (
+                                  <span className="w-3 h-3 rounded-full border-2 border-[var(--primary)] border-t-transparent animate-spin shrink-0" />
+                                ) : (
+                                  <span className={`px-1 rounded text-[9px] font-bold shrink-0 ${badge.cls}`}>{badge.txt}</span>
+                                )}
+                                <span className="truncate">{a.filename}</span>
+                              </button>
+                            );
+                          })}
+                          {m.attachments.length > 3 && (
+                            <span className="text-[11px] text-[var(--muted-foreground)] self-center">
+                              +{m.attachments.length - 3}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    {(m.has_attachments || (m.attachments && m.attachments.length > 0)) && (
+                      <span title="Tiene archivos adjuntos" className="shrink-0 text-[var(--muted-foreground)]">
+                        📎
+                      </span>
+                    )}
+                    <span className={`shrink-0 ${m.unread ? "font-bold text-[var(--foreground)]" : "text-[var(--muted-foreground)]"}`}>
+                      {m.date_display}
+                    </span>
+                  </div>
+                  </React.Fragment>
+                  );
+                })}
+              </section>
+            )}
+
+            {selectedMail && layoutMode !== "gmail" && !readingFull && (
+              <div
+                onMouseDown={startSplitDrag}
+                title="Arrastrá para ajustar el tamaño del panel de lectura"
+                className={`group shrink-0 flex items-center justify-center bg-[var(--border)]/40 hover:bg-[var(--primary)]/30 transition select-none ${
+                  layoutMode === "outlook-bottom"
+                    ? "h-2 w-full cursor-row-resize"
+                    : "w-2 h-full cursor-col-resize"
+                }`}
+              >
+                <div
+                  className={`rounded-full bg-[var(--muted-foreground)]/50 group-hover:bg-[var(--primary)] ${
+                    layoutMode === "outlook-bottom" ? "w-12 h-1" : "h-12 w-1"
+                  }`}
+                />
+              </div>
+            )}
+
+            {selectedMail && (layoutMode !== "gmail" || readingFull) && (
+              <section className="flex-1 min-h-0 min-w-0 bg-[var(--background)] overflow-y-auto p-5">
+                {readingFull && (
+                  <button
+                    onClick={() => setReadingFull(false)}
+                    className="mb-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)] text-xs font-medium"
+                  >
+                    ← Volver a la lista
+                  </button>
+                )}
+                <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-4">
+                  {isSuspicious(selectedMail) && (
+                    <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/40 text-xs text-red-400 flex items-center justify-between gap-2 flex-wrap">
+                      <span>⚠️ Alerta Anti-Phishing: {selectedMail.phishing_reasons.join(" • ")}</span>
+                      <button
+                        onClick={() => markSenderSafe(selectedMail.from_email)}
+                        className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold shrink-0"
+                      >
+                        ✓ Marcar remitente como seguro
+                      </button>
+                    </div>
+                  )}
+                  {!currentLabel && currentFolder === "spam" && (
+                    <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/40 text-xs flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-amber-300 font-medium">🚫 Este correo está en Spam. ¿Lo conocés?</span>
+                      <button
+                        onClick={() => handleNotSpam(selectedMail)}
+                        className="px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-semibold shrink-0 transition"
+                      >
+                        ✓ No es spam (mover a Recibidos y lista blanca)
+                      </button>
+                    </div>
+                  )}
+                  <div className="flex items-start justify-between gap-2 flex-wrap">
+                    <h1 className="text-base font-semibold">{selectedMail.subject}</h1>
+                    <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                      <button
+                        onClick={() => openNewCompose(selectedMail.from_email, "Re: " + selectedMail.subject)}
+                        className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] hover:bg-[var(--secondary)] text-xs transition"
+                        title="Responder"
+                      >
+                        ↩️ Responder
+                      </button>
+                      <button
+                        onClick={() => handleReplyAll(selectedMail)}
+                        className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] hover:bg-[var(--secondary)] text-xs transition"
+                        title="Responder a todos"
+                      >
+                        ↩️👥 A todos
+                      </button>
+                      <button
+                        onClick={() => handleForward(selectedMail)}
+                        className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] hover:bg-[var(--secondary)] text-xs transition"
+                        title="Reenviar"
+                      >
+                        ↪️ Reenviar
+                      </button>
+                      <button
+                        onClick={() => handleForwardAsAttachment(selectedMail)}
+                        className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] hover:bg-[var(--secondary)] text-xs transition"
+                        title="Reenviar como adjunto"
+                      >
+                        📎 Reenviar como adjunto
+                      </button>
+                      {!(!currentLabel && currentFolder === "spam") && (
+                        <button
+                          onClick={() => handleMarkAsSpam(selectedMail)}
+                          className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-amber-500 hover:bg-amber-500/10 text-amber-400 text-xs transition"
+                          title="Marcar como Spam"
+                        >
+                          🚫 Spam
+                        </button>
+                      )}
+                      <button
+                        onClick={() => handlePrintMail(selectedMail)}
+                        className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] hover:bg-[var(--secondary)] text-xs flex items-center gap-1 transition"
+                        title="Imprimir correo"
+                      >
+                        🖨️ Imprimir
+                      </button>
+                      <button
+                        onClick={() => exportEml(selectedMail)}
+                        className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] hover:bg-[var(--secondary)] text-xs transition"
+                      >
+                        💾 Guardar (.eml)
+                      </button>
+                    </div>
+                  </div>
+                  <div className="text-xs text-[var(--muted-foreground)] border-b border-[var(--border)] pb-3">
+                    De: <strong className="text-[var(--foreground)]">{selectedMail.from_name}</strong> &lt;{selectedMail.from_email}&gt; • {selectedMail.date_display}
+                  </div>
+                  {(() => {
+                    const cacheKey = `${currentLabel || currentFolder}:${selectedMail.uid}`;
+                    if (loadingMailDetail && !selectedMail.body_html && !fullLoadedRef.current.has(cacheKey)) {
+                      return (
+                        <div className="flex flex-col items-center justify-center py-14 gap-4">
+                          <div className="relative w-14 h-14">
+                            <div className="absolute inset-0 rounded-full border-4 border-[var(--border)]/40" />
+                            <div className="absolute inset-0 rounded-full border-4 border-transparent border-t-[var(--primary)] border-r-[var(--primary)] animate-spin" />
+                            <div
+                              className="absolute inset-2 rounded-full border-2 border-transparent border-b-sky-400 animate-spin"
+                              style={{ animationDirection: "reverse", animationDuration: "0.9s" }}
+                            />
+                            <div className="absolute inset-0 flex items-center justify-center text-sm">✉️</div>
+                          </div>
+                          <div className="text-center">
+                            <div className="text-xs font-semibold text-[var(--foreground)]">Cargando contenido del correo...</div>
+                            <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">Descargando mensaje e imágenes desde el servidor</div>
+                          </div>
+                        </div>
+                      );
+                    }
+                    const safeHtml = selectedMail.body_html ? sanitizeEmailHtml(selectedMail.body_html) : "";
+                    const hasContent =
+                      safeHtml.replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ").trim().length > 0 ||
+                      safeHtml.includes("<img");
+                    if (hasContent) {
+                      return (
+                        <div
+                          className="text-sm leading-relaxed overflow-x-auto [&_img]:max-w-full [&_img]:h-auto [&_img]:rounded [&_img]:my-2 [&_a]:text-[var(--link)] [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--border)] [&_blockquote]:pl-3 [&_blockquote]:text-[var(--muted-foreground)]"
+                          dangerouslySetInnerHTML={{ __html: safeHtml }}
+                        />
+                      );
+                    }
+                    return (
+                      <div className="text-sm whitespace-pre-line leading-relaxed">
+                        {selectedMail.body_text || selectedMail.snippet || "(Sin contenido de texto)"}
+                      </div>
+                    );
+                  })()}
+                  {selectedMail.attachments.length > 0 && (
+                    <div className="pt-3 border-t border-[var(--border)] flex flex-wrap gap-2">
+                      {selectedMail.attachments.map((a) => (
+                        <button
+                          key={a.filename}
+                          disabled={a.is_dangerous || previewLoading}
+                          onClick={() => !a.is_dangerous && handlePreviewAttachment(selectedMail, a.filename)}
+                          className={`px-3 py-1.5 rounded-lg border text-xs transition ${
+                            a.is_dangerous
+                              ? "border-red-500 text-red-400 bg-red-500/10 cursor-not-allowed"
+                              : "border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] hover:bg-[var(--secondary)] cursor-pointer"
+                          }`}
+                          title={a.is_dangerous ? "Adjunto bloqueado por seguridad" : "Click para previsualizar o descargar"}
+                        >
+                          {a.is_dangerous
+                            ? `🚫 ${a.filename} (Bloqueado: ${a.danger_reason})`
+                            : `📎 ${a.filename}`}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
+          </div>
+        </main>
+
+        {/* RIGHT SIDE DRAWER */}
+        {sideApp && (
+          <aside className="w-72 shrink-0 bg-[var(--card)] border border-[var(--border)] rounded-2xl flex flex-col overflow-hidden">
+            <div className="px-4 py-3 border-b border-[var(--border)] flex justify-between items-center text-sm font-semibold">
+              <span>{sideApp === "calendar" ? "Google Calendar" : sideApp === "contacts" ? "Contactos" : "Google Tasks"}</span>
+              <button onClick={() => setSideApp(null)}>✕</button>
+            </div>
+            <div className="p-3 overflow-y-auto space-y-2 text-xs">
+              {sideApp === "contacts" && (
+                <div className="space-y-2 pb-2 border-b border-[var(--border)]">
+                  <button
+                    onClick={async () => {
+                      if (!isTauri()) return;
+                      setProgressTask({ label: "Extrayendo contactos de Enviados...", pct: 50 });
+                      try {
+                        const list = await importContactsFromSent(200);
+                        setContacts(list);
+                        localStorage.setItem("pm_sent_contacts_imported", "1");
+                        notify(`✓ ${list.length} contactos en memoria (incluyendo Enviados)`);
+                      } catch (e: any) {
+                        notify(`Error extrayendo de Enviados: ${e}`);
+                      } finally {
+                        setProgressTask(null);
+                      }
+                    }}
+                    className="w-full py-1.5 px-2 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] font-medium"
+                  >
+                    📤 Extraer contactos de Enviados
+                  </button>
+                  <div className="flex gap-1.5">
+                    <button
+                      onClick={() => {
+                        const blob = new Blob([JSON.stringify(contacts, null, 2)], { type: "application/json" });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = "contactos_putruele_backup.json";
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        notify(`✓ Backup de ${contacts.length} contactos descargado`);
+                      }}
+                      className="flex-1 py-1.5 px-2 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] font-medium"
+                    >
+                      💾 Backup (.json)
+                    </button>
+                    <label className="flex-1 py-1.5 px-2 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] font-medium text-center cursor-pointer" title="Importar backup .json o CSV exportado desde Google Contacts">
+                      📂 Importar (.json/.csv)
+                      <input
+                        type="file"
+                        accept=".json,.csv"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (!f) return;
+                          const reader = new FileReader();
+                          reader.onload = async () => {
+                            try {
+                              const raw = String(reader.result || "");
+                              let imported: ContactInfo[] = [];
+                              if (f.name.toLowerCase().endsWith(".csv")) {
+                                const parseCsvRow = (line: string) => {
+                                  const cols: string[] = [];
+                                  let cur = "", inQ = false;
+                                  for (let i = 0; i < line.length; i++) {
+                                    const ch = line[i];
+                                    if (ch === '"') { inQ = !inQ; }
+                                    else if (ch === "," && !inQ) { cols.push(cur.trim()); cur = ""; }
+                                    else { cur += ch; }
+                                  }
+                                  cols.push(cur.trim());
+                                  return cols;
+                                };
+                                const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0);
+                                if (lines.length > 1) {
+                                  const headers = parseCsvRow(lines[0]).map((h) => h.toLowerCase());
+                                  const idxName = headers.findIndex((h) => h === "name" || h === "nombre");
+                                  const idxFirst = headers.findIndex((h) => h.includes("first name") || h.includes("given name") || h === "nombre");
+                                  const idxLast = headers.findIndex((h) => h.includes("last name") || h.includes("family name") || h === "apellido");
+                                  const idxEmail = headers.findIndex((h) => h.includes("e-mail 1 - value") || h.includes("email 1 - value") || h.includes("e-mail address") || h === "email");
+                                  for (let r = 1; r < lines.length; r++) {
+                                    const cols = parseCsvRow(lines[r]);
+                                    const emailRaw = idxEmail >= 0 ? cols[idxEmail] : cols.find((c) => c.includes("@")) || "";
+                                    const email = emailRaw.split(":::")[0].trim();
+                                    if (!email || !email.includes("@")) continue;
+                                    const fullName = (idxName >= 0 && cols[idxName])
+                                      ? cols[idxName]
+                                      : `${idxFirst >= 0 ? cols[idxFirst] || "" : ""} ${idxLast >= 0 ? cols[idxLast] || "" : ""}`.trim();
+                                    imported.push({ name: fullName || email, email, role: "Google CSV" });
+                                  }
+                                }
+                              } else {
+                                const parsed = JSON.parse(raw || "[]");
+                                if (Array.isArray(parsed)) imported = parsed;
+                              }
+
+                              if (imported.length > 0) {
+                                if (isTauri()) {
+                                  setContacts(await importContactsBackup(imported));
+                                } else {
+                                  setContacts((prev) => [...imported, ...prev]);
+                                }
+                                notify(`✓ ${imported.length} contactos importados a la base local`);
+                              } else {
+                                notify("No se encontraron contactos válidos en el archivo");
+                              }
+                            } catch {
+                              notify("Error leyendo el archivo (.json o .csv)");
+                            }
+                          };
+                          reader.readAsText(f);
+                          e.target.value = "";
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const fd = new FormData(e.currentTarget);
+                      const name = String(fd.get("cname") || "").trim();
+                      const email = String(fd.get("cemail") || "").trim();
+                      if (!email) return;
+                      if (isTauri()) {
+                        setContacts(await addLocalContact(name || email, email, "Local"));
+                      } else {
+                        setContacts((prev) => [{ name: name || email, email, role: "Local" }, ...prev]);
+                      }
+                      e.currentTarget.reset();
+                      notify("✓ Contacto guardado en memoria local");
+                    }}
+                    className="space-y-1.5"
+                  >
+                    <input name="cname" placeholder="Nombre del contacto" className="w-full px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)]" />
+                    <div className="flex gap-1">
+                      <input name="cemail" type="email" required placeholder="correo@ejemplo.com" className="flex-1 px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)]" />
+                      <button type="submit" className="px-2.5 py-1.5 rounded bg-[var(--primary)] text-white font-semibold">+</button>
+                    </div>
+                  </form>
+                </div>
+              )}
+              {sideApp === "contacts" && contacts.map((c) => (
+                <div key={c.email} className="p-2 rounded-lg bg-[var(--background)] border border-[var(--border)] flex justify-between items-center">
+                  <div className="truncate">
+                    <div className="font-semibold truncate">{c.name}</div>
+                    <div className="text-[var(--muted-foreground)] truncate">{c.email}</div>
+                  </div>
+                  <button onClick={() => openNewCompose(c.email)} className="px-2 py-1 border border-[var(--border)] rounded">✉️</button>
+                </div>
+              ))}
+              {sideApp === "calendar" && calendarEvents.map((ev) => (
+                <div key={ev.id} className="p-2 rounded-lg bg-[var(--background)] border border-[var(--border)]">
+                  <div className="font-semibold">{ev.day} • {ev.time}</div>
+                  <div>{ev.title}</div>
+                </div>
+              ))}
+              {sideApp === "tasks" && tasks.map((t) => (
+                <div key={t.id} className="p-2 rounded-lg bg-[var(--background)] border border-[var(--border)]">
+                  <div className={t.done ? "line-through text-[var(--muted-foreground)]" : ""}>{t.title}</div>
+                </div>
+              ))}
+              {((sideApp === "contacts" && !contacts.length) || (sideApp === "calendar" && !calendarEvents.length) || (sideApp === "tasks" && !tasks.length)) && (
+                <div className="text-[var(--muted-foreground)]">Iniciá sesión con Google OAuth 2.0 en Configuración para sincronizar.</div>
+              )}
+            </div>
+          </aside>
+        )}
+
+        {/* RIGHT VERTICAL RAIL */}
+        <aside className="w-11 shrink-0 flex flex-col items-center py-2 gap-3">
+          <button onClick={() => openSideApp("calendar")} className="w-9 h-9 rounded-full hover:bg-[var(--secondary)] flex items-center justify-center" title="Google Calendar">📅</button>
+          <button onClick={() => openSideApp("contacts")} className="w-9 h-9 rounded-full hover:bg-[var(--secondary)] flex items-center justify-center" title="Contactos de Google">👤</button>
+          <button onClick={() => openSideApp("tasks")} className="w-9 h-9 rounded-full hover:bg-[var(--secondary)] flex items-center justify-center" title="Google Tasks">✓</button>
+        </aside>
+      </div>
+
+      {/* FLOATING COMPOSE (Movable & Resizable Windows-style) */}
+      {composeOpen && (
+        <div
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            const rawUid = e.dataTransfer.getData("text/plain");
+            const droppedUid = Number(rawUid);
+            const draggedMail = droppedUid ? emails.find((m) => m.uid === droppedUid) : undefined;
+            if (draggedMail) {
+              e.preventDefault();
+              e.stopPropagation();
+              attachEmailToCompose(draggedMail);
+              return;
+            }
+            if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+              e.preventDefault();
+              handleAttachFiles(e.dataTransfer.files);
+            }
+          }}
+          style={
+            composeMax
+              ? { inset: 24 }
+              : composeMin
+              ? { right: 16, bottom: 0, width: 270 }
+              : { left: composeRect.x, top: composeRect.y, width: composeRect.w, height: composeRect.h }
+          }
+          className={`fixed z-50 flex flex-col bg-[var(--card)] border border-[var(--border)] shadow-2xl overflow-hidden ${
+            composeMin ? "rounded-t-xl" : "rounded-xl"
+          }`}
+        >
+          <div
+            onMouseDown={startComposeDrag}
+            onClick={() => composeMin && setComposeMin(false)}
+            className="px-4 py-2 bg-[var(--sidebar)] border-b border-[var(--border)] flex justify-between items-center cursor-move select-none"
+          >
+            <span className="text-sm font-semibold truncate">{composeSubject || "Mensaje nuevo"}</span>
+            <div className="flex gap-2 text-xs">
+              <button onClick={(e) => { e.stopPropagation(); setComposeMin(!composeMin); }} className="px-1.5 py-0.5 rounded hover:bg-[var(--secondary)]" title="Minimizar">_</button>
+              <button onClick={(e) => { e.stopPropagation(); setComposeMax(!composeMax); setComposeMin(false); }} className="px-1.5 py-0.5 rounded hover:bg-[var(--secondary)]" title="Maximizar / Restaurar">⤢</button>
+              <button onClick={(e) => { e.stopPropagation(); setComposeOpen(false); }} className="px-1.5 py-0.5 rounded hover:bg-red-500/20" title="Cerrar">✕</button>
+            </div>
+          </div>
+          {!composeMin && (
+            <div className="flex-1 flex flex-col min-h-0">
+              <div className="px-4 divide-y divide-[var(--border)] text-xs">
+                <div className="py-1.5 text-[var(--muted-foreground)]">De: {config.smtp_email} (Allytech {config.smtp_port})</div>
+                <div className="relative flex items-center gap-2 py-1.5">
+                  <span className="text-[var(--muted-foreground)]">Para</span>
+                  <input
+                    value={composeTo}
+                    onFocus={() => setActiveRecipientField("to")}
+                    onBlur={() => setTimeout(() => setActiveRecipientField((f) => (f === "to" ? null : f)), 180)}
+                    onChange={(e) => { setComposeTo(e.target.value); setActiveRecipientField("to"); }}
+                    placeholder="Escribí nombre o correo..."
+                    className="flex-1 bg-transparent focus:outline-none text-sm"
+                  />
+                  <button onClick={() => setShowCc(!showCc)}>CC</button>
+                  <button onClick={() => setShowBcc(!showBcc)}>CCO</button>
+                  {activeRecipientField === "to" && getContactSuggestions(composeTo).length > 0 && (
+                    <div className="absolute left-0 right-0 top-9 z-50 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-1 max-h-48 overflow-y-auto">
+                      {getContactSuggestions(composeTo).map((c) => (
+                        <button
+                          key={c.email}
+                          type="button"
+                          onMouseDown={(e) => { e.preventDefault(); applyContactSuggestion("to", c.email); }}
+                          className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)] flex items-center justify-between gap-2"
+                        >
+                          <span className="font-semibold truncate">{c.name}</span>
+                          <span className="text-[var(--muted-foreground)] truncate">{c.email}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                {showCc && (
+                  <div className="relative">
+                    <input
+                      value={composeCc}
+                      onFocus={() => setActiveRecipientField("cc")}
+                      onBlur={() => setTimeout(() => setActiveRecipientField((f) => (f === "cc" ? null : f)), 180)}
+                      onChange={(e) => { setComposeCc(e.target.value); setActiveRecipientField("cc"); }}
+                      placeholder="CC"
+                      className="w-full py-1.5 bg-transparent focus:outline-none"
+                    />
+                    {activeRecipientField === "cc" && getContactSuggestions(composeCc).length > 0 && (
+                      <div className="absolute left-0 right-0 top-8 z-50 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-1 max-h-48 overflow-y-auto">
+                        {getContactSuggestions(composeCc).map((c) => (
+                          <button
+                            key={c.email}
+                            type="button"
+                            onMouseDown={(e) => { e.preventDefault(); applyContactSuggestion("cc", c.email); }}
+                            className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)] flex items-center justify-between gap-2"
+                          >
+                            <span className="font-semibold truncate">{c.name}</span>
+                            <span className="text-[var(--muted-foreground)] truncate">{c.email}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {showBcc && (
+                  <div className="relative">
+                    <input
+                      value={composeBcc}
+                      onFocus={() => setActiveRecipientField("bcc")}
+                      onBlur={() => setTimeout(() => setActiveRecipientField((f) => (f === "bcc" ? null : f)), 180)}
+                      onChange={(e) => { setComposeBcc(e.target.value); setActiveRecipientField("bcc"); }}
+                      placeholder="CCO"
+                      className="w-full py-1.5 bg-transparent focus:outline-none"
+                    />
+                    {activeRecipientField === "bcc" && getContactSuggestions(composeBcc).length > 0 && (
+                      <div className="absolute left-0 right-0 top-8 z-50 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-1 max-h-48 overflow-y-auto">
+                        {getContactSuggestions(composeBcc).map((c) => (
+                          <button
+                            key={c.email}
+                            type="button"
+                            onMouseDown={(e) => { e.preventDefault(); applyContactSuggestion("bcc", c.email); }}
+                            className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)] flex items-center justify-between gap-2"
+                          >
+                            <span className="font-semibold truncate">{c.name}</span>
+                            <span className="text-[var(--muted-foreground)] truncate">{c.email}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+                <input value={composeSubject} onChange={(e) => setComposeSubject(e.target.value)} placeholder="Asunto" className="w-full py-1.5 bg-transparent focus:outline-none text-sm" />
+              </div>
+              {/* Gmail-style Rich Text Formatting Toolbar */}
+              <div className="px-3 py-1.5 border-b border-[var(--border)] bg-[var(--sidebar)]/60 flex items-center gap-1 flex-wrap text-xs">
+                <select
+                  title="Tipografía"
+                  defaultValue="Arial, sans-serif"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onChange={(e) => {
+                    composeEditorRef.current?.focus();
+                    document.execCommand("fontName", false, e.target.value);
+                    if (composeEditorRef.current) setComposeBodyHtml(composeEditorRef.current.innerHTML);
+                  }}
+                  className="px-2 py-1 rounded bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] text-[11px] focus:outline-none"
+                >
+                  <option value="Arial, sans-serif">Sans Serif</option>
+                  <option value="Georgia, serif">Serif</option>
+                  <option value="Consolas, monospace">Monospace</option>
+                  <option value="Verdana, sans-serif">Verdana</option>
+                  <option value="Tahoma, sans-serif">Tahoma</option>
+                </select>
+                <select
+                  title="Tamaño de letra"
+                  defaultValue="3"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onChange={(e) => {
+                    composeEditorRef.current?.focus();
+                    document.execCommand("fontSize", false, e.target.value);
+                    if (composeEditorRef.current) setComposeBodyHtml(composeEditorRef.current.innerHTML);
+                  }}
+                  className="px-1.5 py-1 rounded bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] text-[11px] focus:outline-none"
+                >
+                  <option value="2">Pequeña</option>
+                  <option value="3">Normal</option>
+                  <option value="5">Grande</option>
+                  <option value="6">Enorme</option>
+                </select>
+                <span className="h-4 w-px bg-[var(--border)] mx-0.5" />
+                {[
+                  { cmd: "bold", label: "B", title: "Negrita", cls: "font-bold" },
+                  { cmd: "italic", label: "I", title: "Cursiva", cls: "italic font-serif" },
+                  { cmd: "underline", label: "U", title: "Subrayado", cls: "underline" },
+                  { cmd: "strikeThrough", label: "S", title: "Tachado", cls: "line-through" },
+                ].map((btn) => (
+                  <button
+                    key={btn.cmd}
+                    type="button"
+                    title={btn.title}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      composeEditorRef.current?.focus();
+                      document.execCommand(btn.cmd, false);
+                      if (composeEditorRef.current) {
+                        setComposeBodyHtml(composeEditorRef.current.innerHTML);
+                        setComposeBody(composeEditorRef.current.innerText);
+                      }
+                    }}
+                    className={`w-6 h-6 rounded hover:bg-[var(--secondary)] flex items-center justify-center ${btn.cls}`}
+                  >
+                    {btn.label}
+                  </button>
+                ))}
+                <div className="relative">
+                  <button
+                    type="button"
+                    title="Color de texto"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      saveEditorSelection();
+                      setShowColorPicker((v) => !v);
+                    }}
+                    className="w-6 h-6 rounded hover:bg-[var(--secondary)] flex items-center justify-center font-bold"
+                    style={{ textDecoration: "underline", textDecorationColor: activeTextColor, textDecorationThickness: "2px" }}
+                  >
+                    A
+                  </button>
+                  {showColorPicker && (
+                    <div
+                      onMouseDown={(e) => e.preventDefault()}
+                      className="absolute left-0 top-full mt-1 z-50 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl p-2 w-44"
+                    >
+                      <div className="text-[10px] text-[var(--muted-foreground)] mb-1.5 flex items-center justify-between">
+                        <span>Color de texto</span>
+                        <button type="button" onClick={() => setShowColorPicker(false)}>✕</button>
+                      </div>
+                      <div className="grid grid-cols-6 gap-1.5">
+                        {["#111827","#4b5563","#dc2626","#ea580c","#ca8a04","#16a34a","#0d9488","#2563eb","#7c3aed","#db2777","#f4f4f5","#38bdf8"].map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              applyTextColor(c);
+                            }}
+                            className="w-5 h-5 rounded-full border border-[var(--border)] hover:scale-110 transition"
+                            style={{ backgroundColor: c }}
+                            title={c}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+                <span className="h-4 w-px bg-[var(--border)] mx-0.5" />
+                {[
+                  { cmd: "justifyLeft", label: "≡", title: "Alinear a la izquierda" },
+                  { cmd: "justifyCenter", label: "≣", title: "Centrar" },
+                  { cmd: "justifyRight", label: "⫸", title: "Alinear a la derecha" },
+                  { cmd: "insertOrderedList", label: "1.", title: "Lista numerada" },
+                  { cmd: "insertUnorderedList", label: "•", title: "Lista con viñetas" },
+                  { cmd: "outdent", label: "⇤", title: "Disminuir sangría" },
+                  { cmd: "indent", label: "⇥", title: "Aumentar sangría" },
+                ].map((btn) => (
+                  <button
+                    key={btn.cmd}
+                    type="button"
+                    title={btn.title}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      composeEditorRef.current?.focus();
+                      document.execCommand(btn.cmd, false);
+                      if (composeEditorRef.current) {
+                        setComposeBodyHtml(composeEditorRef.current.innerHTML);
+                        setComposeBody(composeEditorRef.current.innerText);
+                      }
+                    }}
+                    className="w-6 h-6 rounded hover:bg-[var(--secondary)] flex items-center justify-center text-[11px]"
+                  >
+                    {btn.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  title="Cita"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    composeEditorRef.current?.focus();
+                    document.execCommand("formatBlock", false, "blockquote");
+                    if (composeEditorRef.current) setComposeBodyHtml(composeEditorRef.current.innerHTML);
+                  }}
+                  className="w-6 h-6 rounded hover:bg-[var(--secondary)] flex items-center justify-center font-serif"
+                >
+                  ”
+                </button>
+                <button
+                  type="button"
+                  title="Quitar formato"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    composeEditorRef.current?.focus();
+                    document.execCommand("removeFormat", false);
+                    if (composeEditorRef.current) setComposeBodyHtml(composeEditorRef.current.innerHTML);
+                  }}
+                  className="px-1.5 h-6 rounded hover:bg-[var(--secondary)] flex items-center justify-center text-[11px] text-[var(--muted-foreground)]"
+                >
+                  Tx
+                </button>
+              </div>
+              <div className="flex-1 p-4 flex flex-col gap-2 overflow-y-auto">
+                <div
+                  ref={composeEditorRef}
+                  contentEditable
+                  suppressContentEditableWarning
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    const rawUid = e.dataTransfer.getData("text/plain");
+                    const droppedUid = Number(rawUid);
+                    const draggedMail = droppedUid ? emails.find((m) => m.uid === droppedUid) : undefined;
+                    if (draggedMail) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      attachEmailToCompose(draggedMail);
+                      return;
+                    }
+                    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleAttachFiles(e.dataTransfer.files);
+                    }
+                  }}
+                  onMouseUp={saveEditorSelection}
+                  onKeyUp={saveEditorSelection}
+                  onBlur={saveEditorSelection}
+                  onInput={(e) => {
+                    const el = e.currentTarget;
+                    setComposeBody(el.innerText);
+                    setComposeBodyHtml(el.innerHTML);
+                    saveEditorSelection();
+                  }}
+                  data-placeholder="Escribí tu mensaje o arrastrá archivos aquí..."
+                  className="flex-1 w-full bg-transparent text-sm focus:outline-none min-h-[140px] leading-relaxed [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--border)] [&_blockquote]:pl-3 [&_blockquote]:text-[var(--muted-foreground)] [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 empty:before:content-[attr(data-placeholder)] empty:before:text-[var(--muted-foreground)]"
+                />
+                {composeFiles.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {composeFiles.map((f, i) => (
+                      <span key={i} className="px-2 py-1 rounded-full bg-[var(--background)] border border-[var(--border)] text-xs">
+                        📎 {f.filename} <button onClick={() => setComposeFiles((prev) => prev.filter((_, idx) => idx !== i))}>✕</button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="px-4 py-2.5 border-t border-[var(--border)] flex justify-between items-center relative">
+                <div className="flex items-center gap-2">
+                  <button onClick={handleSend} disabled={sending} className="px-4 py-1.5 rounded-full bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-semibold">
+                    {sending ? "Enviando..." : "Enviar"}
+                  </button>
+                  <label className="cursor-pointer p-1.5 rounded hover:bg-[var(--secondary)]" title="Adjuntar archivos">
+                    📎
+                    <input type="file" multiple className="hidden" onChange={(e) => handleAttachFiles(e.target.files)} />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowEmojiPicker((v) => !v)}
+                    className={`p-1.5 rounded hover:bg-[var(--secondary)] text-sm transition ${showEmojiPicker ? "bg-[var(--secondary)]" : ""}`}
+                    title="Insertar emoticón compatible"
+                  >
+                    😊
+                  </button>
+                </div>
+                {showEmojiPicker && (
+                  <div className="absolute left-3 bottom-full mb-2 z-50 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl p-2.5 w-64">
+                    <div className="flex items-center justify-between text-[11px] text-[var(--muted-foreground)] mb-1.5 px-1">
+                      <span>Emoticones (Unicode)</span>
+                      <button onClick={() => setShowEmojiPicker(false)} className="hover:text-[var(--foreground)]">✕</button>
+                    </div>
+                    <div className="grid grid-cols-8 gap-1">
+                      {["😀","😃","😄","😁","😅","😂","🙂","😉","😊","😍","🥰","😘","🤔","👍","👏","🙏","🤝","✅","❌","⚠️","🔥","💡","📎","📄","📊","📅","⏰","📧","🎉","🚀","❤️","⭐"].map((em) => (
+                        <button
+                          key={em}
+                          type="button"
+                          onClick={() => {
+                            if (composeEditorRef.current) {
+                              composeEditorRef.current.focus();
+                              document.execCommand("insertText", false, em);
+                              setComposeBody(composeEditorRef.current.innerText);
+                              setComposeBodyHtml(composeEditorRef.current.innerHTML);
+                            } else {
+                              setComposeBody((prev) => prev + em);
+                            }
+                            setShowEmojiPicker(false);
+                          }}
+                          className="p-1 rounded hover:bg-[var(--secondary)] text-base leading-none text-center"
+                        >
+                          {em}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <button onClick={discardActiveDraft} title="Descartar borrador y adjuntos" className="text-sm">🗑️</button>
+              </div>
+              {!composeMax && (
+                <div
+                  onMouseDown={startComposeResize}
+                  title="Arrastrá para cambiar el tamaño"
+                  className="absolute right-0 bottom-0 w-4 h-4 cursor-nwse-resize flex items-end justify-end p-0.5 text-[10px] text-[var(--muted-foreground)] select-none"
+                >
+                  ◢
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SETTINGS MODAL */}
+      {showSettings && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+          <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl w-full max-w-2xl p-5 space-y-4 text-xs">
+            <div className="flex justify-between items-center border-b border-[var(--border)] pb-2">
+              <h2 className="text-sm font-semibold">Configuración Híbrida (Gmail IMAP + Allytech SMTP)</h2>
+              <button onClick={() => setShowSettings(false)}>✕</button>
+            </div>
+            <div className="flex gap-4 border-b border-[var(--border)]">
+              <button onClick={() => setSettingsTab("gmail")} className={`pb-2 ${settingsTab === "gmail" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>1. Cuenta IMAP (Gmail / Otros)</button>
+              <button onClick={() => setSettingsTab("smtp")} className={`pb-2 ${settingsTab === "smtp" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>2. Salida SMTP (Allytech)</button>
+              <button onClick={() => setSettingsTab("sync")} className={`pb-2 ${settingsTab === "sync" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>3. Sincronización IMAP</button>
+            </div>
+
+            {settingsTab === "gmail" && (() => {
+              const hostVal = config.imap_host === undefined ? "imap.gmail.com" : config.imap_host;
+              const isGmail = hostVal.toLowerCase().includes("gmail.com");
+              return (
+              <div className="space-y-3">
+                <div className="grid grid-cols-3 gap-2">
+                  <select
+                    value={
+                      hostVal === "imap.gmail.com"
+                        ? "imap.gmail.com"
+                        : hostVal === "outlook.office365.com"
+                        ? "outlook.office365.com"
+                        : hostVal === "imap.mail.yahoo.com"
+                        ? "imap.mail.yahoo.com"
+                        : hostVal === "mail.putruele.com.ar"
+                        ? "mail.putruele.com.ar"
+                        : "custom"
+                    }
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (v !== "custom") {
+                        setConfig({
+                          ...config,
+                          imap_host: v,
+                          imap_port: 993,
+                          auth_mode: v === "imap.gmail.com" ? config.auth_mode : "app_password",
+                        });
+                      } else {
+                        setConfig({ ...config, imap_host: "", auth_mode: "app_password" });
+                      }
+                    }}
+                    className="px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
+                  >
+                    <option value="imap.gmail.com">Gmail / Workspace</option>
+                    <option value="outlook.office365.com">Outlook / Office 365</option>
+                    <option value="imap.mail.yahoo.com">Yahoo Mail</option>
+                    <option value="mail.putruele.com.ar">Allytech Corporativo</option>
+                    <option value="custom">Otro proveedor IMAP</option>
+                  </select>
+                  <input
+                    value={hostVal}
+                    onChange={(e) => setConfig({ ...config, imap_host: e.target.value })}
+                    placeholder="Servidor IMAP (ej: mail.tudominio.com)"
+                    className="px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
+                  />
+                  <select
+                    value={config.imap_port ?? 993}
+                    onChange={(e) => setConfig({ ...config, imap_port: Number(e.target.value) })}
+                    className="px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
+                  >
+                    <option value={993}>Puerto 993 — SSL/TLS</option>
+                    <option value={143}>Puerto 143 — STARTTLS</option>
+                  </select>
+                </div>
+
+                <input
+                  value={config.gmail_email}
+                  onChange={(e) => setConfig({ ...config, gmail_email: e.target.value })}
+                  placeholder={isGmail ? "Tu correo @gmail.com o Workspace" : "Usuario / Correo IMAP (ej: usuario@dominio.com)"}
+                  className="w-full px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
+                />
+
+                {isGmail ? (
+                  <>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        value={config.oauth_client_id}
+                        onChange={(e) => setConfig({ ...config, oauth_client_id: e.target.value })}
+                        placeholder="Google OAuth Client ID (opcional para login web)"
+                        className="px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
+                      />
+                      <input
+                        type="password"
+                        value={config.oauth_client_secret}
+                        onChange={(e) => setConfig({ ...config, oauth_client_secret: e.target.value })}
+                        placeholder="Google OAuth Client Secret"
+                        className="px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
+                      />
+                    </div>
+                    <button
+                      onClick={async () => {
+                        try {
+                          await saveConfig(config);
+                          const updated = await googleOauthLogin();
+                          setConfig(updated);
+                          const pic = await getUserAvatar().catch(() => null);
+                          if (pic) {
+                            const email = (updated.gmail_email || updated.smtp_email || "").trim().toLowerCase();
+                            setUserAvatarUrl(pic);
+                            if (email) localStorage.setItem(`pm_avatar_${email}`, pic);
+                          }
+                          notify("✓ Login con Google completado");
+                        } catch (e: any) {
+                          notify(`Error OAuth2: ${e}`);
+                        }
+                      }}
+                      className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold"
+                    >
+                      Iniciar sesión con Google (OAuth 2.0)
+                    </button>
+                    <div className="pt-2 border-t border-[var(--border)] space-y-2">
+                      <div className="text-[var(--muted-foreground)]">O usar Contraseña de Aplicación (16 dígitos) para prueba rápida:</div>
+                      <input
+                        type="password"
+                        value={config.app_password}
+                        onChange={(e) => setConfig({ ...config, app_password: e.target.value, auth_mode: "app_password" })}
+                        placeholder="Contraseña de aplicación Gmail"
+                        className="w-full px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
+                      />
+                    </div>
+                    <div className="pt-2 border-t border-[var(--border)] flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-9 h-9 rounded-full border border-[var(--border)] overflow-hidden flex items-center justify-center bg-gradient-to-br from-purple-600 to-blue-600 text-white text-xs font-bold shrink-0">
+                          {userAvatarUrl ? (
+                            <img src={userAvatarUrl} alt="Perfil" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                          ) : (
+                            <span>{((config.smtp_display_name || config.gmail_email || "P").trim()[0] || "P").toUpperCase()}</span>
+                          )}
+                        </div>
+                        <div>
+                          <div className="font-medium">Foto de perfil</div>
+                          <div className="text-[11px] text-[var(--muted-foreground)]">
+                            Se sincroniza automáticamente con Google OAuth2 o podés elegir una imagen.
+                          </div>
+                        </div>
+                      </div>
+                      <label className="px-3 py-1.5 rounded-lg border border-[var(--border)] hover:border-[var(--primary)] cursor-pointer text-xs shrink-0">
+                        Cambiar foto
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            const reader = new FileReader();
+                            reader.onload = () => {
+                              const dataUrl = String(reader.result || "");
+                              const email = (config.gmail_email || config.smtp_email || "").trim().toLowerCase();
+                              setUserAvatarUrl(dataUrl);
+                              if (email) localStorage.setItem(`pm_avatar_${email}`, dataUrl);
+                            };
+                            reader.readAsDataURL(file);
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="text-[var(--muted-foreground)]">Contraseña de tu cuenta IMAP:</div>
+                    <input
+                      type="password"
+                      value={config.app_password}
+                      onChange={(e) => setConfig({ ...config, app_password: e.target.value, auth_mode: "app_password" })}
+                      placeholder="Contraseña del correo"
+                      className="w-full px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
+                    />
+                  </div>
+                )}
+
+                <div className="flex items-center gap-3 pt-1">
+                  <button
+                    onClick={async () => {
+                      try {
+                        setImapTestMsg(await testImap(config));
+                      } catch (e: any) {
+                        setImapTestMsg(String(e));
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded border border-[var(--border)]"
+                  >
+                    Probar conexión IMAP
+                  </button>
+                  <span>{imapTestMsg}</span>
+                </div>
+              </div>
+              );
+            })()}
+
+            {settingsTab === "smtp" && (
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <div className="text-[var(--muted-foreground)] font-medium">Nombre y Apellido (cómo aparecerán tus correos al enviar):</div>
+                  <input
+                    value={config.smtp_display_name}
+                    onChange={(e) => setConfig({ ...config, smtp_display_name: e.target.value })}
+                    placeholder="Ej: Matías Rivarola"
+                    className="w-full px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)] focus:border-[var(--primary)] focus:outline-none"
+                  />
+                  <div className="text-[11px] text-[var(--muted-foreground)]">
+                    Vista previa del remitente: <strong className="text-[var(--foreground)]">{config.smtp_display_name ? `${config.smtp_display_name} <${config.smtp_email}>` : config.smtp_email}</strong>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <input
+                    value={config.smtp_host}
+                    onChange={(e) => setConfig({ ...config, smtp_host: e.target.value })}
+                    placeholder="Host SMTP (mail.putruele.com.ar)"
+                    className="px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
+                  />
+                  <select
+                    value={config.smtp_port}
+                    onChange={(e) => setConfig({ ...config, smtp_port: Number(e.target.value) })}
+                    className="px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
+                  >
+                    <option value={465}>Puerto 465 — SSL/TLS</option>
+                    <option value={587}>Puerto 587 — STARTTLS</option>
+                  </select>
+                  <input
+                    value={config.smtp_email}
+                    onChange={(e) => setConfig({ ...config, smtp_email: e.target.value })}
+                    placeholder="usuario@putruele.com.ar"
+                    className="px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
+                  />
+                  <input
+                    type="password"
+                    value={config.smtp_password}
+                    onChange={(e) => setConfig({ ...config, smtp_password: e.target.value })}
+                    placeholder="Contraseña SMTP Allytech"
+                    className="px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
+                  />
+                </div>
+                <div className="flex items-center gap-3">
+                  <button
+                    onClick={async () => {
+                      try {
+                        setSmtpTestMsg(await testSmtp(config));
+                      } catch (e: any) {
+                        setSmtpTestMsg(String(e));
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold"
+                  >
+                    Probar conexión SMTP Allytech
+                  </button>
+                  <span>{smtpTestMsg}</span>
+                </div>
+              </div>
+            )}
+
+            {settingsTab === "sync" && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[var(--muted-foreground)] mb-1">Ventana de historial</label>
+                    <select
+                      value={config.sync_days}
+                      onChange={(e) => setConfig({ ...config, sync_days: Number(e.target.value) })}
+                      className="w-full px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
+                    >
+                      <option value={30}>Últimos 30 días (Ultra rápido)</option>
+                      <option value={90}>Últimos 90 días (Recomendado)</option>
+                      <option value={365}>Último año</option>
+                      <option value={730}>Últimos 2 años</option>
+                      <option value={1095}>Últimos 3 años</option>
+                      <option value={0}>Todo el historial (Sin límite)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[var(--muted-foreground)] mb-1">Correos por carpeta</label>
+                    <select
+                      value={config.sync_limit ?? 100}
+                      onChange={(e) => setConfig({ ...config, sync_limit: Number(e.target.value) })}
+                      className="w-full px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
+                    >
+                      <option value={50}>Últimos 50</option>
+                      <option value={100}>Últimos 100</option>
+                      <option value={250}>Últimos 250</option>
+                      <option value={500}>Últimos 500</option>
+                      <option value={1000}>Últimos 1.000</option>
+                      <option value={2500}>Últimos 2.500</option>
+                      <option value={0}>Todos los del período</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[var(--muted-foreground)] mb-1">Descarga de adjuntos</label>
+                  <select
+                    value={config.attachment_mode ?? "on_demand"}
+                    onChange={(e) => setConfig({ ...config, attachment_mode: e.target.value })}
+                    className="w-full px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
+                  >
+                    <option value="on_demand">Bajo demanda (al abrir el correo)</option>
+                    <option value="auto">Automática en correos recientes</option>
+                  </select>
+                </div>
+
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={config.sync_idle ?? true}
+                    onChange={(e) => setConfig({ ...config, sync_idle: e.target.checked })}
+                    className="accent-[var(--primary)]"
+                  />
+                  <span>Activar <strong>IMAP IDLE</strong> (sincronización espejo en tiempo real)</span>
+                </label>
+
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={config.background_sync ?? true}
+                    onChange={(e) => setConfig({ ...config, background_sync: e.target.checked })}
+                    className="accent-[var(--primary)]"
+                  />
+                  <span>Sincronización inteligente en segundo plano (cachea carpetas y cuerpos cuando estás inactivo)</span>
+                </label>
+
+                <div className="pt-2 border-t border-[var(--border)] space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold">Etiquetas de Gmail a espejar:</span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!isTauri()) return;
+                        try {
+                          await saveConfig(config);
+                          const lbls = await syncLabels();
+                          setLabels(lbls);
+                          notify(`✓ ${lbls.length} etiquetas cargadas desde Gmail`);
+                        } catch (e: any) {
+                          notify(`Error cargando etiquetas: ${e}`);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)]"
+                    >
+                      Cargar mis etiquetas de Gmail
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-36 overflow-y-auto">
+                    {labels.map((l) => (
+                      <label key={l.id} className="flex items-center gap-2 p-2 rounded border border-[var(--border)] bg-[var(--background)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={l.synced}
+                          onChange={() =>
+                            setLabels((prev) =>
+                              prev.map((x) => (x.id === l.id ? { ...x, synced: !x.synced } : x))
+                            )
+                          }
+                          className="accent-[var(--primary)]"
+                        />
+                        <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: l.color }} />
+                        <span className="truncate">{l.name}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-between items-center gap-2 pt-2 border-t border-[var(--border)]">
+              <button
+                onClick={() => runUpdateCheck(true)}
+                className="px-3 py-1.5 rounded-lg border border-[var(--border)] hover:border-[var(--primary)] text-xs"
+              >
+                🔄 Buscar actualizaciones
+              </button>
+              <button
+                onClick={async () => {
+                  if (isTauri()) await saveConfig(config);
+                  setShowSettings(false);
+                  notify("✓ Configuración guardada. Aplicando cambios...");
+                  if (isTauri() && config.gmail_email) {
+                    handleSync(currentLabel || currentFolder, config.sync_limit ?? 100);
+                  }
+                }}
+                className="px-4 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold"
+              >
+                Guardar y cerrar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* NEW LABEL MODAL */}
+      {showNewLabel && (
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+          <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 w-full max-w-sm space-y-3 text-xs">
+            <h3 className="text-sm font-semibold">Nueva etiqueta</h3>
+            <input
+              value={newLabelName}
+              onChange={(e) => setNewLabelName(e.target.value)}
+              placeholder="Nombre de la etiqueta"
+              className="w-full px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)] text-sm"
+            />
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setShowNewLabel(false)} className="px-3 py-1.5 rounded border border-[var(--border)]">Cancelar</button>
+              <button onClick={handleCreateLabel} className="px-4 py-1.5 rounded bg-[var(--primary)] text-white font-semibold">Crear</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CONTEXT MENU */}
+      {ctxMenu && (
+        <div
+          className="fixed z-50 w-56 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-1 text-xs"
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button onClick={() => { setComposeTo(ctxMenu.mail.from_email); setComposeSubject("Re: " + ctxMenu.mail.subject); setComposeOpen(true); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">↩️ Responder</button>
+          <button onClick={() => { handleReplyAll(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">↩️👥 Responder a todos</button>
+          <button onClick={() => { handleForward(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">↪️ Reenviar</button>
+          <button onClick={() => { handleForwardAsAttachment(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">📎 Reenviar como adjunto</button>
+          {!currentLabel && currentFolder === "spam" ? (
+            <button onClick={() => { handleNotSpam(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-emerald-600/20 text-emerald-400 font-semibold">✓ No es spam</button>
+          ) : (
+            <button onClick={() => { handleMarkAsSpam(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-amber-500/15 text-amber-400">🚫 Marcar como Spam</button>
+          )}
+          <button onClick={() => { handleArchive(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">📦 Archivar</button>
+          <button onClick={() => { handleDelete(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)] text-[var(--error)]">🗑️ Eliminar</button>
+          <button onClick={() => { exportEml(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">💾 Guardar (.eml)</button>
+        </div>
+      )}
+
+      {/* ATTACHMENT PREVIEW MODAL */}
+      {previewAtt && (
+        <div
+          className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4"
+          onClick={() => setPreviewAtt(null)}
+        >
+          <div
+            className="bg-[var(--card)] border border-[var(--border)] rounded-2xl w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="font-semibold text-sm truncate">📎 {previewAtt.filename}</div>
+                <div className="text-[11px] text-[var(--muted-foreground)]">
+                  {previewAtt.content_type} • {(previewAtt.size_bytes / 1024).toFixed(1)} KB
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {isTauri() && (
+                  <button
+                    onClick={() => openAttachmentWithOs(previewAtt.filename, previewAtt.base64_data).catch((e) => notify(`Error: ${e}`))}
+                    className="px-3 py-1.5 rounded-lg border border-[var(--border)] hover:border-[var(--primary)] text-xs font-medium"
+                  >
+                    📂 Abrir en Windows
+                  </button>
+                )}
+                <button
+                  onClick={() => handleDownloadAttachment(previewAtt)}
+                  className="px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-semibold"
+                >
+                  💾 Descargar
+                </button>
+                <button
+                  onClick={() => setPreviewAtt(null)}
+                  className="px-2.5 py-1.5 rounded-lg border border-[var(--border)] text-xs"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto p-4 bg-[var(--background)] flex flex-col items-center justify-center min-h-[300px]">
+              {excelSheets.length > 0 ? (
+                <div className="w-full h-[70vh] flex flex-col gap-2">
+                  {excelSheets.length > 1 && (
+                    <div className="flex gap-1.5 overflow-x-auto pb-1 shrink-0">
+                      {excelSheets.map((s, idx) => (
+                        <button
+                          key={s.name}
+                          onClick={() => {
+                            setActiveSheetIdx(idx);
+                            setExcelVisibleRows(120);
+                          }}
+                          className={`px-3 py-1 rounded-lg text-xs border ${
+                            activeSheetIdx === idx
+                              ? "bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]"
+                              : "bg-[var(--card)] border-[var(--border)]"
+                          }`}
+                        >
+                          {s.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="flex-1 overflow-auto rounded-lg border border-[var(--border)] bg-[var(--card)]">
+                    <table className="w-full border-collapse text-xs">
+                      <tbody>
+                        {(excelSheets[activeSheetIdx]?.rows || []).slice(0, excelVisibleRows).map((row, rIdx) => (
+                          <tr
+                            key={rIdx}
+                            className={rIdx === 0 ? "bg-[var(--secondary)] font-semibold" : "border-t border-[var(--border)]"}
+                          >
+                            {row.map((cell, cIdx) => (
+                              <td
+                                key={cIdx}
+                                className="px-2.5 py-1.5 border-r border-[var(--border)] whitespace-nowrap max-w-[260px] truncate"
+                              >
+                                {cell}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    {(excelSheets[activeSheetIdx]?.rows.length || 0) > excelVisibleRows && (
+                      <div className="p-3 text-center border-t border-[var(--border)]">
+                        <button
+                          onClick={() => setExcelVisibleRows((v) => v + 150)}
+                          className="px-4 py-1.5 rounded-lg bg-[var(--secondary)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] text-xs font-medium transition"
+                        >
+                          Mostrar más filas ({excelVisibleRows} de {excelSheets[activeSheetIdx]?.rows.length})
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : previewAtt.content_type.startsWith("image/") ||
+                /\.(png|jpe?g|gif|webp|bmp)$/i.test(previewAtt.filename) ? (
+                <img
+                  src={`data:${previewAtt.content_type};base64,${previewAtt.base64_data}`}
+                  alt={previewAtt.filename}
+                  className="max-w-full max-h-[70vh] object-contain rounded shadow"
+                />
+              ) : previewAtt.content_type === "application/pdf" ||
+                previewAtt.filename.toLowerCase().endsWith(".pdf") ? (
+                <iframe
+                  src={`data:application/pdf;base64,${previewAtt.base64_data}`}
+                  title={previewAtt.filename}
+                  className="w-full h-[70vh] rounded border border-[var(--border)] bg-white"
+                />
+              ) : previewAtt.content_type.startsWith("text/") ||
+                /\.(txt|csv|json|xml|log)$/i.test(previewAtt.filename) ? (
+                <pre className="w-full h-[65vh] overflow-auto p-3 rounded bg-[var(--card)] border border-[var(--border)] text-xs whitespace-pre-wrap">
+                  {atob(previewAtt.base64_data)}
+                </pre>
+              ) : (
+                <div className="text-center space-y-3 text-sm text-[var(--muted-foreground)]">
+                  <div>Vista previa no disponible para este tipo de archivo ({previewAtt.content_type}).</div>
+                  <button
+                    onClick={() => handleDownloadAttachment(previewAtt)}
+                    className="px-4 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-semibold"
+                  >
+                    💾 Descargar archivo
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* OUTLOOK-STYLE BOTTOM STATUS & PROGRESS BAR */}
+      <footer className="h-7 shrink-0 bg-[var(--sidebar)] border-t border-[var(--border)] px-3 flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+        <div className="flex items-center gap-3 min-w-0">
+          <span>{filteredEmails.length} elementos • {filteredEmails.filter(e => e.unread).length} sin leer</span>
+          {progressTask ? (
+            <div className="flex items-center gap-2 text-[var(--foreground)]">
+              <span className="truncate max-w-[240px]">{progressTask.label}</span>
+              <div className="w-28 h-2 rounded-full bg-[var(--border)] overflow-hidden">
+                <div
+                  className="h-full bg-[var(--primary)] transition-all duration-300"
+                  style={{ width: `${progressTask.pct}%` }}
+                />
+              </div>
+              <span className="font-mono">
+                {progressTask.pct}%
+                {(() => {
+                  if (progressTask.pct >= 10 && progressTask.pct < 100) {
+                    const start = progressStartRef.current || Date.now();
+                    const elapsed = Math.max(1000, Date.now() - start);
+                    const remSec = Math.max(1, Math.round(((elapsed / progressTask.pct) * (100 - progressTask.pct)) / 1000));
+                    return remSec >= 60
+                      ? ` (~${Math.floor(remSec / 60)}m ${remSec % 60}s restantes)`
+                      : ` (~${remSec}s restantes)`;
+                  }
+                  return "";
+                })()}
+              </span>
+            </div>
+          ) : bgStatus ? (
+            <span className="text-[var(--primary)] truncate max-w-[300px]">{bgStatus}</span>
+          ) : syncing ? (
+            <span className="text-[var(--primary)] truncate max-w-[300px]">🔄 Sincronizando correos...</span>
+          ) : loadingMailDetail ? (
+            <span className="text-[var(--primary)] truncate max-w-[300px]">🔄 Cargando contenido del correo...</span>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className={`w-2 h-2 rounded-full ${config.gmail_email ? "bg-[var(--success)]" : "bg-[var(--warning)]"}`} />
+          <span>{syncing || progressTask || bgStatus || loadingMailDetail ? "Trabajando..." : "Actualizado"} • {config.smtp_host}</span>
+        </div>
+      </footer>
+
+      {/* GMAIL / CHROME-STYLE TOP-RIGHT DOWNLOAD BUBBLE */}
+      {downloadBubble && (
+        <div
+          onClick={() => openPathInOs(downloadBubble.path, false).catch((e) => notify(`Error abriendo: ${e}`))}
+          className="fixed top-14 right-4 z-[60] w-80 bg-[var(--card)] border border-[var(--primary)] rounded-xl shadow-2xl p-3 flex items-center gap-3 cursor-pointer hover:bg-[var(--secondary)]/60 transition"
+          title="Click para abrir el archivo"
+        >
+          <span className="text-xl shrink-0">📄</span>
+          <div className="flex-1 min-w-0">
+            <div className="text-xs font-semibold truncate">{downloadBubble.filename}</div>
+            <div className="text-[11px] text-emerald-400">Descarga finalizada • Click para abrir</div>
+          </div>
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              openPathInOs(downloadBubble.path, true).catch((err) => notify(`Error abriendo carpeta: ${err}`));
+            }}
+            className="p-1.5 rounded-lg border border-[var(--border)] hover:border-[var(--primary)] text-xs shrink-0"
+            title="Abrir carpeta Descargas"
+          >
+            📁
+          </button>
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              setDownloadBubble(null);
+            }}
+            className="text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] shrink-0"
+            title="Cerrar"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {newMailAlert && (
+        <div
+          onClick={() => {
+            const target = emails.find((m) => m.uid === newMailAlert.uid);
+            if (target) {
+              setCurrentFolder("inbox");
+              setCurrentLabel(null);
+              handleOpenMail(target, layoutMode === "gmail");
+            }
+            setNewMailAlert(null);
+          }}
+          className="fixed bottom-12 right-4 z-[65] w-80 bg-[var(--card)] border-2 border-[var(--primary)] rounded-2xl shadow-2xl p-3.5 flex items-start gap-3 cursor-pointer hover:bg-[var(--secondary)]/80 transition animate-[splashFadeUp_0.25s_ease-out]"
+          title="Click para abrir el correo"
+        >
+          <div className="relative shrink-0 mt-0.5">
+            <span className="w-9 h-9 rounded-full bg-[var(--primary)]/20 text-[var(--primary)] flex items-center justify-center text-lg">
+              🔔
+            </span>
+            <span className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-400 animate-ping" />
+            <span className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-500" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="text-[11px] font-bold uppercase tracking-wide text-[var(--primary)]">
+              {newMailAlert.count === 1 ? "Nuevo correo recibido" : `${newMailAlert.count} correos nuevos`}
+            </div>
+            <div className="text-xs font-semibold truncate mt-0.5">{newMailAlert.sender}</div>
+            <div className="text-[11px] text-[var(--muted-foreground)] truncate">{newMailAlert.subject}</div>
+          </div>
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              setNewMailAlert(null);
+            }}
+            className="text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] shrink-0"
+            title="Cerrar"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {showPrintPreview && printingMail && (
+        <div
+          className="fixed inset-0 z-[72] bg-black/70 flex items-center justify-center p-4"
+          onClick={() => setShowPrintPreview(false)}
+        >
+          <div
+            className="bg-[var(--card)] border border-[var(--border)] rounded-2xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold text-sm">
+                <span>🖨️ Vista previa de impresión</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => window.print()}
+                  className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-semibold hover:opacity-90"
+                >
+                  🖨️ Imprimir / Guardar PDF
+                </button>
+                <button
+                  onClick={() => setShowPrintPreview(false)}
+                  className="w-7 h-7 rounded-lg hover:bg-[var(--secondary)] text-sm flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  title="Cerrar vista previa"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-y-auto p-6 bg-white text-zinc-900">
+              <div className="border-b border-zinc-200 pb-3 mb-4">
+                <h1 className="text-lg font-bold mb-1.5">{printingMail.subject}</h1>
+                <div className="text-xs text-zinc-600">
+                  <strong>De:</strong> {printingMail.from_name} &lt;{printingMail.from_email}&gt;
+                </div>
+                {printingMail.to_email && (
+                  <div className="text-xs text-zinc-600">
+                    <strong>Para:</strong> {printingMail.to_email}
+                  </div>
+                )}
+                <div className="text-xs text-zinc-600">
+                  <strong>Fecha:</strong> {printingMail.date_display}
+                </div>
+              </div>
+              {printingMail.body_html ? (
+                <div
+                  className="text-sm leading-relaxed [&_img]:max-w-full [&_img]:h-auto"
+                  dangerouslySetInnerHTML={{ __html: sanitizeEmailHtml(printingMail.body_html) }}
+                />
+              ) : (
+                <div className="text-sm leading-relaxed whitespace-pre-line">
+                  {printingMail.body_text || printingMail.snippet}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {printingMail && (
+        <div id="print-email-sheet">
+          <div style={{ borderBottom: "2px solid #e5e7eb", paddingBottom: 12, marginBottom: 16 }}>
+            <h1 style={{ fontSize: 18, fontWeight: 700, margin: "0 0 8px 0" }}>{printingMail.subject}</h1>
+            <div style={{ fontSize: 12, color: "#4b5563" }}>
+              <strong>De:</strong> {printingMail.from_name} &lt;{printingMail.from_email}&gt;
+            </div>
+            {printingMail.to_email && (
+              <div style={{ fontSize: 12, color: "#4b5563" }}>
+                <strong>Para:</strong> {printingMail.to_email}
+              </div>
+            )}
+            <div style={{ fontSize: 12, color: "#4b5563" }}>
+              <strong>Fecha:</strong> {printingMail.date_display}
+            </div>
+          </div>
+          {printingMail.body_html ? (
+            <div
+              style={{ fontSize: 13, lineHeight: 1.6 }}
+              dangerouslySetInnerHTML={{ __html: sanitizeEmailHtml(printingMail.body_html) }}
+            />
+          ) : (
+            <div style={{ fontSize: 13, lineHeight: 1.6, whiteSpace: "pre-line" }}>
+              {printingMail.body_text || printingMail.snippet}
+            </div>
+          )}
+        </div>
+      )}
+
+      {busyOverlay && !previewLoading && (
+        <div className="fixed inset-0 z-[74] bg-black/45 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl shadow-2xl px-7 py-6 flex flex-col items-center gap-4 max-w-xs w-full text-center">
+            <div className="relative w-14 h-14">
+              <div className="absolute inset-0 rounded-full border-4 border-[var(--border)]/40" />
+              <div className="absolute inset-0 rounded-full border-4 border-transparent border-t-[var(--primary)] border-r-[var(--primary)] animate-spin" />
+              <div
+                className="absolute inset-2 rounded-full border-2 border-transparent border-b-sky-400 animate-spin"
+                style={{ animationDirection: "reverse", animationDuration: "0.9s" }}
+              />
+              <div className="absolute inset-0 flex items-center justify-center text-sm">⚡</div>
+            </div>
+            <div className="w-full space-y-2">
+              <div className="text-xs font-semibold text-[var(--foreground)]">{busyOverlay.title}</div>
+              {busyOverlay.detail && (
+                <div className="text-[11px] text-[var(--muted-foreground)] truncate">{busyOverlay.detail}</div>
+              )}
+              {typeof busyOverlay.pct === "number" && (
+                <div className="flex items-center gap-2 pt-1">
+                  <div className="flex-1 h-1.5 rounded-full bg-[var(--border)] overflow-hidden">
+                    <div
+                      className="h-full bg-[var(--primary)] transition-all duration-200"
+                      style={{ width: `${busyOverlay.pct}%` }}
+                    />
+                  </div>
+                  <span className="text-[11px] font-mono text-[var(--muted-foreground)]">{busyOverlay.pct}%</span>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {previewLoading && (
+        <div className="fixed inset-0 z-[75] bg-black/45 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl shadow-2xl px-7 py-6 flex flex-col items-center gap-4 max-w-xs w-full text-center">
+            <div className="relative w-14 h-14">
+              <div className="absolute inset-0 rounded-full border-4 border-[var(--border)]/40" />
+              <div className="absolute inset-0 rounded-full border-4 border-transparent border-t-[var(--primary)] border-r-[var(--primary)] animate-spin" />
+              <div
+                className="absolute inset-2 rounded-full border-2 border-transparent border-b-sky-400 animate-spin"
+                style={{ animationDirection: "reverse", animationDuration: "0.9s" }}
+              />
+              <div className="absolute inset-0 flex items-center justify-center text-sm">📎</div>
+            </div>
+            <div className="w-full">
+              <div className="text-xs font-semibold text-[var(--foreground)]">Abriendo adjunto...</div>
+              {previewLoadingName && (
+                <div className="text-[11px] text-[var(--muted-foreground)] truncate mt-1">{previewLoadingName}</div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {availableUpdate && (
+        <div className="fixed bottom-12 left-4 z-[66] w-80 bg-[var(--card)] border-2 border-emerald-500 rounded-2xl shadow-2xl p-3.5 text-xs space-y-2">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="font-bold text-emerald-400">✨ Nueva versión v{availableUpdate.version}</div>
+              <div className="text-[11px] text-[var(--muted-foreground)] mt-0.5">
+                {availableUpdate.body || "Hay mejoras y correcciones listas para instalar."}
+              </div>
+            </div>
+            {!updatingApp && (
+              <button onClick={() => setAvailableUpdate(null)} className="text-[var(--muted-foreground)] hover:text-[var(--foreground)]">
+                ✕
+              </button>
+            )}
+          </div>
+          <button
+            onClick={handleInstallUpdate}
+            disabled={updatingApp}
+            className="w-full py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition disabled:opacity-60"
+          >
+            {updatingApp ? "Instalando y reiniciando..." : "Actualizar y reiniciar ahora"}
+          </button>
+        </div>
+      )}
+
+      {toast && (
+        <div className="fixed bottom-9 right-4 bg-[var(--card)] border border-[var(--primary)] px-4 py-2 rounded-lg shadow-lg text-xs z-50">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
