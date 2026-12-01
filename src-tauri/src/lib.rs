@@ -925,6 +925,52 @@ async fn get_user_avatar() -> Result<Option<String>, String> {
     oauth::fetch_google_profile_photo(&cfg.oauth_access_token).await
 }
 
+#[tauri::command]
+fn set_taskbar_unread_badge(app: tauri::AppHandle, has_unread: bool) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use tauri::Manager;
+        if let Some(win) = app.get_webview_window("main") {
+            if !has_unread {
+                let _ = win.set_overlay_icon(None);
+            } else {
+                // Draw a crisp 32x32 glowing orange dot (#f97316) with dark border
+                let size: usize = 32;
+                let mut rgba = vec![0u8; size * size * 4];
+                let center = 15.5_f32;
+                for y in 0..size {
+                    for x in 0..size {
+                        let dx = x as f32 - center;
+                        let dy = y as f32 - center;
+                        let dist = (dx * dx + dy * dy).sqrt();
+                        let idx = (y * size + x) * 4;
+                        if dist <= 11.5 {
+                            // Bright orange flúo #f97316 with subtle highlight
+                            rgba[idx] = 249;
+                            rgba[idx + 1] = 115;
+                            rgba[idx + 2] = 22;
+                            rgba[idx + 3] = 255;
+                        } else if dist <= 14.5 {
+                            // Dark contrast ring #14171f
+                            rgba[idx] = 20;
+                            rgba[idx + 1] = 23;
+                            rgba[idx + 2] = 31;
+                            rgba[idx + 3] = 255;
+                        }
+                    }
+                }
+                let img = tauri::image::Image::new_owned(rgba, size as u32, size as u32);
+                let _ = win.set_overlay_icon(Some(img));
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, has_unread);
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -988,7 +1034,8 @@ pub fn run() {
             get_gmail_quota,
             get_google_calendar,
             get_google_tasks,
-            get_user_avatar
+            get_user_avatar,
+            set_taskbar_unread_badge
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar Putruele Mail");

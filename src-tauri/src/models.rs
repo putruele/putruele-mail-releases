@@ -219,6 +219,8 @@ pub struct CalendarEventInfo {
     pub time: String,
     pub title: String,
     pub color: String,
+    #[serde(default)]
+    pub start_ts: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

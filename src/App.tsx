@@ -2,11 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import ExcelJS from "exceljs";
 import { open as openExternalUrl } from "@tauri-apps/plugin-shell";
-import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
+import { save as saveFileDialog, confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { check as checkAppUpdate } from "@tauri-apps/plugin-updater";
 import { relaunch as relaunchApp } from "@tauri-apps/plugin-process";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
-import { Trash2, StickyNote as StickyIcon } from "lucide-react";
+import { Trash2, StickyNote as StickyIcon, Calculator } from "lucide-react";
 import {
   addLocalContact,
   archiveEmail,
@@ -56,6 +56,7 @@ import {
   sendEmail,
   sendNativeNotification,
   setStarred,
+  setTaskbarUnreadBadge,
   setUnread,
   setUnreadBatch,
   syncFolder,
@@ -80,8 +81,9 @@ import { PutrueleChat, SUPABASE_CHAT_SQL } from "./components/PutrueleChat";
 import { SignatureSettings } from "./components/SignatureSettings";
 import { MailRulesSettings } from "./components/MailRulesSettings";
 import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
+import { CasioCalculator } from "./components/CasioCalculator";
 
-const APP_VERSION = "0.1.13";
+const APP_VERSION = "0.1.16";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -589,6 +591,7 @@ export default function App() {
   const [oauthExpiredBanner, setOauthExpiredBanner] = useState<boolean>(false);
   const [showNotes, setShowNotes] = useState<boolean>(false);
   const [stickyNotes, setStickyNotes] = useState<StickyNote[]>([]);
+  const [showCalculator, setShowCalculator] = useState<boolean>(false);
   const [showAdvSearch, setShowAdvSearch] = useState(false);
   const [advFrom, setAdvFrom] = useState("");
   const [advTo, setAdvTo] = useState("");
@@ -1458,6 +1461,43 @@ export default function App() {
       clearInterval(iv);
     };
   }, [config.calendar_ics_url]);
+
+  useEffect(() => {
+    const hasOauth = Boolean(config.oauth_access_token || config.oauth_refresh_token);
+    if (!isTauri() || !hasOauth) return;
+    const checkOauthCal = async () => {
+      try {
+        const events = await getGoogleCalendar();
+        const nowSec = Math.floor(Date.now() / 1000);
+        for (const ev of events) {
+          if (!ev.start_ts || ev.start_ts <= 0) continue;
+          const diffMin = Math.round((ev.start_ts - nowSec) / 60);
+          const key = `oauth_${ev.id}_${ev.start_ts}`;
+          if (diffMin >= -5 && diffMin <= 15 && !notifiedIcsRef.current.has(key)) {
+            notifiedIcsRef.current.add(key);
+            const whenTxt = diffMin <= 0 ? "Ahora" : `en ${diffMin} min`;
+            playNewMailSound();
+            sendNativeNotification(`📅 Evento (${whenTxt})`, ev.title).catch(() => {});
+            notify(`📅 Recordatorio (${whenTxt}): ${ev.title}`);
+          }
+        }
+      } catch {
+        // silent retry
+      }
+    };
+    const t = setTimeout(checkOauthCal, 6000);
+    const iv = setInterval(checkOauthCal, 60000);
+    return () => {
+      clearTimeout(t);
+      clearInterval(iv);
+    };
+  }, [config.oauth_access_token, config.oauth_refresh_token]);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    const hasUnread = (unreadCounts["inbox"] || 0) > 0;
+    setTaskbarUnreadBadge(hasUnread).catch(() => {});
+  }, [unreadCounts]);
 
   useEffect(() => {
     const activeKey = currentLabel || currentFolder;
@@ -2514,7 +2554,14 @@ export default function App() {
   async function handleSend() {
     if (!composeTo.trim()) return notify("Ingresá un destinatario");
     if (!composeSubject.trim()) {
-      const ok = window.confirm("⚠️ El correo no tiene asunto.\n\n¿Querés enviarlo igual?");
+      const ok = isTauri()
+        ? await confirmDialog("El correo no tiene asunto.\n\n¿Querés enviarlo igual?", {
+            title: "Correo sin asunto",
+            kind: "warning",
+            okLabel: "Enviar igual",
+            cancelLabel: "Cancelar",
+          })
+        : window.confirm("⚠️ El correo no tiene asunto.\n\n¿Querés enviarlo igual?");
       if (!ok) return;
     }
     const allRecipients = `${composeTo};${composeCc};${composeBcc}`
@@ -2523,9 +2570,15 @@ export default function App() {
       .filter((s) => s.includes("@"));
     if (composeIsReplyAll && allRecipients.length >= 2) {
       const previewList = allRecipients.slice(0, 6).join(", ") + (allRecipients.length > 6 ? ` y ${allRecipients.length - 6} más` : "");
-      const ok = window.confirm(
-        `⚠️ Atención: estás respondiendo A TODOS (${allRecipients.length} destinatarios):\n\n${previewList}\n\n¿Confirmás enviarlo a todos?`
-      );
+      const msg = `Estás respondiendo A TODOS (${allRecipients.length} destinatarios):\n\n${previewList}\n\n¿Confirmás enviarlo a todos?`;
+      const ok = isTauri()
+        ? await confirmDialog(msg, {
+            title: "Responder a todos",
+            kind: "warning",
+            okLabel: "Enviar a todos",
+            cancelLabel: "Cancelar",
+          })
+        : window.confirm(`⚠️ Atención: ${msg}`);
       if (!ok) return;
     }
     const plainText = composeEditorRef.current ? composeEditorRef.current.innerText : composeBody;
@@ -3246,12 +3299,14 @@ export default function App() {
                 className={`py-1.5 px-2 rounded-lg font-semibold transition flex items-center justify-center gap-1 cursor-pointer ${
                   appTab === "chat"
                     ? "bg-emerald-600 text-white shadow"
+                    : chatUnreadCount > 0
+                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/50 animate-pulse"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 }`}
               >
                 <span>💬 Chat</span>
                 {chatUnreadCount > 0 && (
-                  <span className="px-1.5 py-0.2 rounded-full bg-red-500 text-white text-[10px] font-bold">
+                  <span className="px-1.5 py-0.2 rounded-full bg-red-500 text-white text-[10px] font-bold shadow">
                     {chatUnreadCount}
                   </span>
                 )}
@@ -3289,6 +3344,19 @@ export default function App() {
                 <span>GChat</span>
               </button>
             </div>
+            <button
+              type="button"
+              onClick={() => setShowCalculator((v) => !v)}
+              title="Abrir Calculadora 3D Casio fx-90s (flotante)"
+              className={`w-full flex items-center justify-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold transition cursor-pointer ${
+                showCalculator
+                  ? "bg-sky-500/20 border-sky-400 text-sky-300 shadow"
+                  : "bg-[var(--card)] border-[var(--border)] text-[var(--muted-foreground)] hover:border-sky-400/60 hover:text-[var(--foreground)]"
+              }`}
+            >
+              <Calculator className="w-3.5 h-3.5" />
+              <span>Calculadora Casio</span>
+            </button>
           </div>
 
           <nav className="space-y-0.5 text-xs">
@@ -3574,6 +3642,7 @@ export default function App() {
         <div className={appTab === "chat" ? "flex-1 flex min-w-0 min-h-0" : "hidden"}>
           <PutrueleChat
             config={config}
+            isVisible={appTab === "chat"}
             onOpenSettings={() => {
               setSettingsTab("chat");
               setShowSettings(true);
@@ -4362,6 +4431,9 @@ export default function App() {
             onClose={() => setShowNotes(false)}
             notify={notify}
           />
+        )}
+        {showCalculator && (
+          <CasioCalculator onClose={() => setShowCalculator(false)} notify={notify} />
         )}
 
         {/* RIGHT SIDE DRAWER */}

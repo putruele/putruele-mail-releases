@@ -252,12 +252,16 @@ pub async fn fetch_google_calendar(access_token: &str) -> Result<Vec<CalendarEve
             } else {
                 (start.to_string(), "Todo el día".to_string())
             };
+            let start_ts = chrono::DateTime::parse_from_rfc3339(start)
+                .map(|dt| dt.timestamp())
+                .unwrap_or(0);
             out.push(CalendarEventInfo {
                 id,
                 day,
                 time,
                 title,
                 color: "#3b82f6".to_string(),
+                start_ts,
             });
         }
     }

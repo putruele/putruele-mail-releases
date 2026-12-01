@@ -297,6 +297,10 @@ export async function importStickyNotes(
   return invoke("import_sticky_notes", { notes });
 }
 
+export async function setTaskbarUnreadBadge(hasUnread: boolean): Promise<void> {
+  return invoke("set_taskbar_unread_badge", { hasUnread });
+}
+
 
 
 

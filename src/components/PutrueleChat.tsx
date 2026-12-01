@@ -58,6 +58,7 @@ const CHAT_EMOJIS = ["😀", "😂", "👍", "🙏", "🔥", "🎉", "✅", "⚠
 
 interface PutrueleChatProps {
   config: AccountConfig;
+  isVisible?: boolean;
   onOpenSettings: () => void;
   onNotify: (msg: string) => void;
   onNewChatMessage?: (sender: string, body: string) => void;
@@ -87,6 +88,7 @@ function makeDmId(a: string, b: string): string {
 
 export const PutrueleChat: React.FC<PutrueleChatProps> = ({
   config,
+  isVisible = true,
   onOpenSettings,
   onNotify,
   onNewChatMessage,
@@ -116,9 +118,13 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const bottomRef = useRef<HTMLDivElement>(null);
-  const lastSeenMsgTsRef = useRef<string>(new Date().toISOString());
+  const lastSeenMsgTsRef = useRef<string>(
+    (myEmail && localStorage.getItem(`pm_chat_last_seen_${myEmail}`)) || new Date().toISOString()
+  );
   const activeChannelRef = useRef(activeChannelId);
   activeChannelRef.current = activeChannelId;
+  const isVisibleRef = useRef(isVisible);
+  isVisibleRef.current = isVisible;
 
   async function supaFetch(path: string, init: RequestInit = {}) {
     const res = await fetch(`${supaUrl}/rest/v1/${path}`, {
@@ -199,10 +205,13 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
           .sort((a, b) => a.created_at.localeCompare(b.created_at));
         if (newestIncoming.length > 0) {
           lastSeenMsgTsRef.current = newestIncoming[newestIncoming.length - 1].created_at;
+          if (isVisibleRef.current && myEmail) {
+            localStorage.setItem(`pm_chat_last_seen_${myEmail}`, lastSeenMsgTsRef.current);
+          }
           setUnreadByChannel((prev) => {
             const next = { ...prev };
             for (const m of newestIncoming) {
-              if (m.channel_id !== activeChannelRef.current) {
+              if (!isVisibleRef.current || m.channel_id !== activeChannelRef.current) {
                 next[m.channel_id] = (next[m.channel_id] || 0) + 1;
               }
             }
@@ -223,16 +232,24 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
     };
   }, [configured, supaUrl, supaKey, myEmail, config.chat_allowed_domains, config.chat_allowed_emails]);
 
-  // Load active channel messages
+  // Clear unread for active channel when chat becomes visible or channel switches
   useEffect(() => {
-    if (!configured || !activeChannelId) return;
-    let cancelled = false;
+    if (!isVisible || !activeChannelId) return;
+    if (myEmail) {
+      localStorage.setItem(`pm_chat_last_seen_${myEmail}`, lastSeenMsgTsRef.current);
+    }
     setUnreadByChannel((prev) => {
       if (!prev[activeChannelId]) return prev;
       const next = { ...prev };
       delete next[activeChannelId];
       return next;
     });
+  }, [isVisible, activeChannelId, myEmail]);
+
+  // Load active channel messages
+  useEffect(() => {
+    if (!configured || !activeChannelId) return;
+    let cancelled = false;
     const loadActive = async () => {
       try {
         const data = (await supaFetch(

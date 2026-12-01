@@ -152,6 +152,7 @@ export interface CalendarEventInfo {
   time: string;
   title: string;
   color: string;
+  start_ts?: number;
 }
 
 export interface TaskItemInfo {
