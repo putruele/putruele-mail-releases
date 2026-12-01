@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
+import ExcelJS from "exceljs";
 import { open as openExternalUrl } from "@tauri-apps/plugin-shell";
+import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { check as checkAppUpdate } from "@tauri-apps/plugin-updater";
 import { relaunch as relaunchApp } from "@tauri-apps/plugin-process";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
@@ -42,8 +44,10 @@ import {
   prepareEmailDragFile,
   renameGmailLabel,
   saveAttachmentToDownloads,
+  saveAttachmentToPath,
   saveConfig,
   saveContactGroup,
+  searchCachedAttachments,
   sendEmail,
   sendNativeNotification,
   setStarred,
@@ -70,7 +74,7 @@ import { PutrueleChat, SUPABASE_CHAT_SQL } from "./components/PutrueleChat";
 import { SignatureSettings } from "./components/SignatureSettings";
 import { MailRulesSettings } from "./components/MailRulesSettings";
 
-const APP_VERSION = "0.1.8";
+const APP_VERSION = "0.1.12";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -572,6 +576,10 @@ export default function App() {
     window.addEventListener("mouseup", onUp);
   }
   const [searchQuery, setSearchQuery] = useState<string>("");
+  const [searchInAttachments, setSearchInAttachments] = useState<boolean>(false);
+  const [attMatchedUids, setAttMatchedUids] = useState<Set<number>>(new Set());
+  const [searchingAttachments, setSearchingAttachments] = useState<boolean>(false);
+  const [oauthExpiredBanner, setOauthExpiredBanner] = useState<boolean>(false);
   const [showAdvSearch, setShowAdvSearch] = useState(false);
   const [advFrom, setAdvFrom] = useState("");
   const [advTo, setAdvTo] = useState("");
@@ -923,7 +931,24 @@ export default function App() {
   const [previewAtt, setPreviewAtt] = useState<AttachmentData | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewLoadingName, setPreviewLoadingName] = useState<string | null>(null);
-  const [excelSheets, setExcelSheets] = useState<{ name: string; rows: string[][] }[]>([]);
+  const [excelSheets, setExcelSheets] = useState<
+    {
+      name: string;
+      colWidths: number[];
+      rows: {
+        text: string;
+        bg?: string;
+        color?: string;
+        bold?: boolean;
+        italic?: boolean;
+        align?: "left" | "center" | "right";
+        border?: boolean;
+        colSpan?: number;
+        rowSpan?: number;
+        skip?: boolean;
+      }[][];
+    }[]
+  >([]);
   const [activeSheetIdx, setActiveSheetIdx] = useState(0);
   const [excelVisibleRows, setExcelVisibleRows] = useState(120);
   const [splashStage, setSplashStage] = useState<"visible" | "fading" | "hidden">("visible");
@@ -1035,35 +1060,180 @@ export default function App() {
       const data = await fetchAttachmentData(folder, mail.uid, filename);
       if (/\.(xlsx?|xlsm|ods)$/i.test(data.filename) || data.content_type.includes("excel") || data.content_type.includes("spreadsheet")) {
         try {
-          const wb = XLSX.read(data.base64_data, { type: "base64", cellDates: true, cellNF: true });
-          const sheets = wb.SheetNames.map((name) => {
-            const ws = wb.Sheets[name];
-            const rawRows = (
-              XLSX.utils.sheet_to_json<string[]>(ws, {
-                header: 1,
-                raw: false,
-                dateNF: "dd/mm/yyyy",
-                defval: "",
-              }) as string[][]
-            ).slice(0, 400);
-            let maxCol = 1;
-            for (const r of rawRows) {
-              for (let c = Math.min(r.length, 40) - 1; c >= 0; c--) {
-                if (String(r[c] ?? "").trim() !== "") {
-                  if (c + 1 > maxCol) maxCol = c + 1;
-                  break;
+          const resolveExcelColor = (c?: { argb?: string; theme?: number; tint?: number }): string | undefined => {
+            if (!c) return undefined;
+            if (c.argb && c.argb.length >= 6) {
+              const hex = c.argb.length === 8 ? c.argb.slice(2) : c.argb;
+              return `#${hex}`;
+            }
+            if (typeof c.theme === "number") {
+              const palette = ["#ffffff", "#000000", "#e7e6e6", "#44546a", "#4472c4", "#ed7d31", "#a5a5a5", "#ffc000", "#5b9bd5", "#70ad47"];
+              return palette[c.theme] || undefined;
+            }
+            return undefined;
+          };
+
+          const isXlsxLike = /\.(xlsx|xlsm)$/i.test(data.filename);
+          if (isXlsxLike) {
+            const binStr = atob(data.base64_data);
+            const bytes = new Uint8Array(binStr.length);
+            for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+            const wb = new ExcelJS.Workbook();
+            await wb.xlsx.load(bytes.buffer);
+            const sheets = wb.worksheets.map((ws) => {
+              const maxRows = Math.min(ws.actualRowCount || ws.rowCount || 1, 400);
+              const maxCols = Math.min(Math.max(ws.actualColumnCount || ws.columnCount || 1, 1), 35);
+              const colWidths = Array.from({ length: maxCols }, (_, idx) => {
+                const w = ws.getColumn(idx + 1)?.width;
+                return w ? Math.min(260, Math.max(55, Math.round(w * 7.5))) : 95;
+              });
+
+              const mergeMap = new Map<string, { rowSpan: number; colSpan: number }>();
+              const skipSet = new Set<string>();
+              const colLettersToIdx = (letters: string) => {
+                let n = 0;
+                for (let i = 0; i < letters.length; i++) n = n * 26 + (letters.charCodeAt(i) - 64);
+                return n;
+              };
+              const parseRef = (ref: string) => {
+                const m = ref.match(/^([A-Z]+)(\d+)$/i);
+                if (!m) return null;
+                return { col: colLettersToIdx(m[1].toUpperCase()), row: Number(m[2]) };
+              };
+              const merges: string[] = (ws.model as any)?.merges || [];
+              for (const range of merges) {
+                const [sRef, eRef] = range.split(":");
+                const s = parseRef(sRef);
+                const e = parseRef(eRef);
+                if (s && e) {
+                  mergeMap.set(`${s.row}:${s.col}`, {
+                    rowSpan: e.row - s.row + 1,
+                    colSpan: e.col - s.col + 1,
+                  });
+                  for (let r = s.row; r <= e.row; r++) {
+                    for (let c = s.col; c <= e.col; c++) {
+                      if (r !== s.row || c !== s.col) skipSet.add(`${r}:${c}`);
+                    }
+                  }
                 }
               }
-            }
-            const colLimit = Math.min(maxCol, 35);
-            const trimmedRows = rawRows
-              .map((r) => r.slice(0, colLimit).map((cell) => String(cell ?? "")))
-              .filter((r) => r.some((cell) => cell.trim() !== ""));
-            return { name, rows: trimmedRows.length > 0 ? trimmedRows : [[""]] };
-          });
-          setExcelSheets(sheets);
-          setActiveSheetIdx(0);
-          setExcelVisibleRows(120);
+
+              const rows: {
+                text: string;
+                bg?: string;
+                color?: string;
+                bold?: boolean;
+                italic?: boolean;
+                align?: "left" | "center" | "right";
+                border?: boolean;
+                colSpan?: number;
+                rowSpan?: number;
+                skip?: boolean;
+              }[][] = [];
+
+              for (let r = 1; r <= maxRows; r++) {
+                const rowObj = ws.getRow(r);
+                const rowCells: (typeof rows)[number] = [];
+                let hasAny = false;
+                for (let c = 1; c <= maxCols; c++) {
+                  const key = `${r}:${c}`;
+                  if (skipSet.has(key)) {
+                    rowCells.push({ text: "", skip: true });
+                    continue;
+                  }
+                  const cell = rowObj.getCell(c);
+                  let text = "";
+                  const v = cell.value as any;
+                  if (v instanceof Date) {
+                    const dd = String(v.getUTCDate()).padStart(2, "0");
+                    const mm = String(v.getUTCMonth() + 1).padStart(2, "0");
+                    const yy = v.getUTCFullYear();
+                    text = `${dd}/${mm}/${yy}`;
+                  } else if (v && typeof v === "object" && "result" in v) {
+                    const resVal = v.result;
+                    if (resVal instanceof Date) {
+                      const dd = String(resVal.getUTCDate()).padStart(2, "0");
+                      const mm = String(resVal.getUTCMonth() + 1).padStart(2, "0");
+                      const yy = resVal.getUTCFullYear();
+                      text = `${dd}/${mm}/${yy}`;
+                    } else {
+                      text = cell.text || (resVal !== undefined && resVal !== null ? String(resVal) : "");
+                    }
+                  } else {
+                    text = cell.text ?? "";
+                  }
+                  const fill = cell.fill as any;
+                  const bg =
+                    fill && fill.type === "pattern" && fill.pattern !== "none"
+                      ? resolveExcelColor(fill.fgColor)
+                      : undefined;
+                  const font = cell.font as any;
+                  const color = resolveExcelColor(font?.color);
+                  const alignRaw = cell.alignment?.horizontal;
+                  const align =
+                    alignRaw === "center" || alignRaw === "right" || alignRaw === "left"
+                      ? alignRaw
+                      : undefined;
+                  const b = cell.border as any;
+                  const border = Boolean(b && (b.top?.style || b.bottom?.style || b.left?.style || b.right?.style));
+                  const merge = mergeMap.get(key);
+                  if (text.trim() !== "" || bg) hasAny = true;
+                  rowCells.push({
+                    text,
+                    bg,
+                    color,
+                    bold: Boolean(font?.bold),
+                    italic: Boolean(font?.italic),
+                    align,
+                    border,
+                    colSpan: merge?.colSpan,
+                    rowSpan: merge?.rowSpan,
+                  });
+                }
+                if (hasAny || r <= 5) {
+                  rows.push(rowCells);
+                }
+              }
+              return { name: ws.name, colWidths, rows: rows.length > 0 ? rows : [[{ text: "" }]] };
+            });
+            setExcelSheets(sheets);
+            setActiveSheetIdx(0);
+            setExcelVisibleRows(120);
+          } else {
+            const wb = XLSX.read(data.base64_data, { type: "base64", cellDates: true, cellNF: true });
+            const sheets = wb.SheetNames.map((name) => {
+              const ws = wb.Sheets[name];
+              const rawRows = (
+                XLSX.utils.sheet_to_json<string[]>(ws, {
+                  header: 1,
+                  raw: false,
+                  dateNF: "dd/mm/yyyy",
+                  defval: "",
+                }) as string[][]
+              ).slice(0, 400);
+              let maxCol = 1;
+              for (const r of rawRows) {
+                for (let c = Math.min(r.length, 40) - 1; c >= 0; c--) {
+                  if (String(r[c] ?? "").trim() !== "") {
+                    if (c + 1 > maxCol) maxCol = c + 1;
+                    break;
+                  }
+                }
+              }
+              const colLimit = Math.min(maxCol, 35);
+              const trimmedRows = rawRows
+                .map((r) => r.slice(0, colLimit).map((cell) => ({ text: String(cell ?? "") })))
+                .filter((r) => r.some((cell) => cell.text.trim() !== ""));
+              return {
+                name,
+                colWidths: Array.from({ length: colLimit }, () => 100),
+                rows: trimmedRows.length > 0 ? trimmedRows : [[{ text: "" }]],
+              };
+            });
+            setExcelSheets(sheets);
+            setActiveSheetIdx(0);
+            setExcelVisibleRows(120);
+          }
         } catch {
           setExcelSheets([]);
         }
@@ -1527,6 +1697,10 @@ export default function App() {
           return [...brandNew, ...updated];
         });
         syncLabels().then((lbls) => { if (lbls.length) setLabels(lbls); }).catch(() => {});
+        if (isFirstSetup) {
+          localStorage.setItem("pm_initial_setup_done", "1");
+          setInitialSyncState(null);
+        }
         setProgressTask({ label: `Al día (${res.new_emails.length} nuevos)`, pct: 100 });
         return;
       }
@@ -1569,9 +1743,14 @@ export default function App() {
         localStorage.setItem("pm_initial_setup_done", "1");
         setTimeout(() => setInitialSyncState(null), 700);
       }
+      setOauthExpiredBanner(false);
       setProgressTask({ label: `Listo (${items.length} correos)`, pct: 100 });
     } catch (e: any) {
       if (isFirstSetup) setInitialSyncState(null);
+      const errStr = String(e || "");
+      if (config.auth_mode === "oauth2" && (errStr.includes("OAuth2") || errStr.toLowerCase().includes("token"))) {
+        setOauthExpiredBanner(true);
+      }
       if (syncSeqRef.current === seq) notify(`Error IMAP: ${e}`);
     } finally {
       if (syncSeqRef.current === seq) {
@@ -1597,6 +1776,47 @@ export default function App() {
     const base = dom.split(".")[0] || "Empresa";
     return base.charAt(0).toUpperCase() + base.slice(1);
   }, [config.smtp_email]);
+
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (!searchInAttachments || q.length < 2 || !isTauri()) {
+      setAttMatchedUids(new Set());
+      setSearchingAttachments(false);
+      return;
+    }
+    let cancelled = false;
+    setSearchingAttachments(true);
+    const timer = setTimeout(async () => {
+      try {
+        const candidates: [number, string[]][] = emails
+          .filter((e) => e.attachments && e.attachments.length > 0)
+          .map((e) => [e.uid, e.attachments.map((a) => a.filename)]);
+        if (candidates.length === 0) {
+          if (!cancelled) {
+            setAttMatchedUids(new Set());
+            setSearchingAttachments(false);
+          }
+          return;
+        }
+        const matched = await searchCachedAttachments(
+          currentLabel || currentFolder,
+          candidates,
+          q
+        );
+        if (!cancelled) {
+          setAttMatchedUids(new Set(matched));
+        }
+      } catch {
+        if (!cancelled) setAttMatchedUids(new Set());
+      } finally {
+        if (!cancelled) setSearchingAttachments(false);
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [searchInAttachments, searchQuery, emails, currentFolder, currentLabel]);
 
   const filteredEmails = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1687,7 +1907,7 @@ export default function App() {
 
       if (fHas && !fullHay.includes(fHas)) return false;
       if (fNot && fullHay.includes(fNot)) return false;
-      if (q && !fullHay.includes(q)) return false;
+      if (q && !fullHay.includes(q) && !(searchInAttachments && attMatchedUids.has(e.uid))) return false;
 
       return true;
     });
@@ -1723,6 +1943,8 @@ export default function App() {
     currentFolder,
     currentLabel,
     searchQuery,
+    searchInAttachments,
+    attMatchedUids,
     sortMode,
     advFrom,
     advTo,
@@ -2627,6 +2849,22 @@ export default function App() {
                 ✕
               </button>
             )}
+            <label
+              className={`flex items-center gap-1 text-[11px] px-2 py-0.5 mr-1 rounded-full border cursor-pointer select-none whitespace-nowrap transition ${
+                searchInAttachments
+                  ? "border-[var(--primary)] bg-[var(--primary)]/15 text-[var(--primary)] font-semibold"
+                  : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              }`}
+              title="Buscar también dentro de adjuntos descargados (PDF, Word, Excel, texto)"
+            >
+              <input
+                type="checkbox"
+                checked={searchInAttachments}
+                onChange={(e) => setSearchInAttachments(e.target.checked)}
+                className="accent-[var(--primary)] w-3 h-3"
+              />
+              <span>📎 En adjuntos{searchingAttachments ? "..." : ""}</span>
+            </label>
             <button
               onClick={() => setShowAdvSearch((v) => !v)}
               className={`relative p-1 rounded hover:bg-[var(--secondary)] text-xs transition ${
@@ -2921,6 +3159,39 @@ export default function App() {
         </div>
       </header>
 
+      {oauthExpiredBanner && (
+        <div className="mx-2 mb-2 px-4 py-2.5 rounded-xl bg-amber-500/15 border border-amber-500/50 text-amber-200 flex items-center justify-between gap-3 text-xs shadow">
+          <div className="font-semibold">
+            🔒 Sesión expirada por seguridad, debe volver a loguearse.
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={async () => {
+                try {
+                  const updated = await googleOauthLogin();
+                  setConfig(updated);
+                  setOauthExpiredBanner(false);
+                  notify("✓ Sesión de Google renovada");
+                  handleSync();
+                } catch (e: any) {
+                  notify(`Error iniciando sesión: ${e}`);
+                }
+              }}
+              className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-black font-bold transition"
+            >
+              Iniciar sesión con Google
+            </button>
+            <button
+              onClick={() => setOauthExpiredBanner(false)}
+              className="px-2 py-1 rounded hover:bg-amber-500/20 text-amber-200"
+              title="Ocultar aviso"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* BODY */}
       <div className="flex-1 flex min-h-0 px-2 pb-2 gap-2 overflow-hidden">
         {/* SIDEBAR */}
@@ -3005,6 +3276,25 @@ export default function App() {
               <button
                 key={f.id}
                 onClick={() => { setCurrentFolder(f.id); setCurrentLabel(null); setReadingFull(false); setCurrentPage(0); if (isTauri()) handleSync(f.id); }}
+                onDragOver={(e) => {
+                  if (f.id !== "drafts") e.preventDefault();
+                }}
+                onDrop={(e) => {
+                  if (f.id === "drafts") return;
+                  e.preventDefault();
+                  const uid = Number(e.dataTransfer.getData("text/plain"));
+                  if (!uid) return;
+                  const mail = emails.find((x) => x.uid === uid);
+                  if (f.id === "trash") {
+                    if (mail) handleDelete(mail);
+                  } else if (f.id === "spam") {
+                    if (mail) handleMarkAsSpam(mail);
+                  } else if (f.id === "archived") {
+                    if (mail) handleArchive(mail);
+                  } else {
+                    handleMoveToLabel(uid, f.id);
+                  }
+                }}
                 className={`w-full flex items-center gap-3 px-4 py-2 rounded-full transition ${
                   !currentLabel && currentFolder === f.id
                     ? isSpamFlare
@@ -3616,17 +3906,23 @@ export default function App() {
                       m.uid === selectedUid ? "ring-1 ring-inset ring-[var(--primary)]/40 bg-[var(--primary)]/10" : ""
                     }`}
                   >
-                    <input
-                      type="checkbox"
-                      checked={selectedUids.includes(m.uid)}
+                    <label
                       onClick={(e) => e.stopPropagation()}
-                      onChange={(e) => {
-                        setSelectedUids((prev) =>
-                          e.target.checked ? [...prev, m.uid] : prev.filter((id) => id !== m.uid)
-                        );
-                      }}
-                      className="cursor-pointer shrink-0"
-                    />
+                      className="p-2.5 -m-2.5 flex items-center justify-center cursor-pointer shrink-0"
+                      title="Seleccionar correo"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selectedUids.includes(m.uid)}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => {
+                          setSelectedUids((prev) =>
+                            e.target.checked ? [...prev, m.uid] : prev.filter((id) => id !== m.uid)
+                          );
+                        }}
+                        className="cursor-pointer w-4 h-4 accent-[var(--primary)]"
+                      />
+                    </label>
                     <button
                       onClick={(e) => { e.stopPropagation(); toggleStar(m); }}
                       title={m.starred ? "Quitar de Destacados" : "Marcar como Destacado"}
@@ -4839,13 +5135,13 @@ export default function App() {
             <div className="flex flex-wrap gap-4 border-b border-[var(--border)]">
               <button onClick={() => setSettingsTab("gmail")} className={`pb-2 ${settingsTab === "gmail" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>🔒 1. Cuenta IMAP (Gmail / Otros)</button>
               <button onClick={() => setSettingsTab("smtp")} className={`pb-2 ${settingsTab === "smtp" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>🔒 2. Salida SMTP (Allytech)</button>
-              <button onClick={() => setSettingsTab("sync")} className={`pb-2 ${settingsTab === "sync" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>🔒 3. Sincronización IMAP</button>
+              <button onClick={() => setSettingsTab("sync")} className={`pb-2 ${settingsTab === "sync" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>3. 🔄 Sincronización IMAP</button>
               <button onClick={() => setSettingsTab("signatures")} className={`pb-2 ${settingsTab === "signatures" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>4. ✍️ Firmas Pro</button>
               <button onClick={() => setSettingsTab("chat")} className={`pb-2 ${settingsTab === "chat" ? "border-b-2 border-emerald-500 text-emerald-400 font-semibold" : ""}`}>🔒 5. 💬 Putruele Chat</button>
-              <button onClick={() => setSettingsTab("rules")} className={`pb-2 ${settingsTab === "rules" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>🔒 6. ⚙️ Reglas</button>
+              <button onClick={() => setSettingsTab("rules")} className={`pb-2 ${settingsTab === "rules" ? "border-b-2 border-[var(--primary)] font-semibold" : ""}`}>6. ⚙️ Reglas</button>
             </div>
 
-            {settingsTab !== "signatures" && !settingsUnlocked && (
+            {(settingsTab === "gmail" || settingsTab === "smtp" || settingsTab === "chat") && !settingsUnlocked && (
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -5546,6 +5842,23 @@ export default function App() {
                     📂 Abrir en Windows
                   </button>
                 )}
+                {isTauri() && (
+                  <button
+                    onClick={async () => {
+                      try {
+                        const dest = await saveFileDialog({ defaultPath: previewAtt.filename });
+                        if (!dest) return;
+                        await saveAttachmentToPath(dest, previewAtt.base64_data);
+                        notify(`📁 Guardado en: ${dest}`);
+                      } catch (e: any) {
+                        notify(`Error guardando: ${e}`);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-[var(--border)] hover:border-[var(--primary)] text-xs font-medium"
+                  >
+                    📁 Guardar como...
+                  </button>
+                )}
                 <button
                   onClick={() => handleDownloadAttachment(previewAtt)}
                   className="px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-semibold"
@@ -5565,8 +5878,13 @@ export default function App() {
                 <div className="w-full h-[70vh] flex flex-col rounded-lg overflow-hidden border border-[#cbd5e1] bg-white text-[#111827]">
                   <div className="flex-1 overflow-auto">
                     {(() => {
-                      const rows = (excelSheets[activeSheetIdx]?.rows || []).slice(0, excelVisibleRows);
-                      const colCount = rows.reduce((mx, r) => Math.max(mx, r.length), 1);
+                      const activeSheet = excelSheets[activeSheetIdx];
+                      const rows = (activeSheet?.rows || []).slice(0, excelVisibleRows);
+                      const colWidths = activeSheet?.colWidths || [];
+                      const colCount = Math.max(
+                        colWidths.length,
+                        rows.reduce((mx, r) => Math.max(mx, r.length), 1)
+                      );
                       const colLabel = (idx: number) => {
                         let s = "";
                         let n = idx + 1;
@@ -5578,13 +5896,14 @@ export default function App() {
                         return s;
                       };
                       return (
-                        <table className="w-full border-collapse text-xs font-sans">
+                        <table className="border-collapse text-xs font-sans">
                           <thead className="sticky top-0 z-10">
                             <tr className="bg-[#f3f4f6] text-[#4b5563]">
                               <th className="w-10 min-w-[40px] px-1.5 py-1 border border-[#d1d5db] bg-[#e5e7eb] text-[11px] font-semibold text-center select-none" />
                               {Array.from({ length: colCount }).map((_, cIdx) => (
                                 <th
                                   key={cIdx}
+                                  style={{ minWidth: colWidths[cIdx] ? `${colWidths[cIdx]}px` : "90px" }}
                                   className="px-2.5 py-1 border border-[#d1d5db] bg-[#f3f4f6] text-[11px] font-semibold text-center select-none"
                                 >
                                   {colLabel(cIdx)}
@@ -5594,27 +5913,31 @@ export default function App() {
                           </thead>
                           <tbody>
                             {rows.map((row, rIdx) => (
-                              <tr
-                                key={rIdx}
-                                className={
-                                  rIdx === 0
-                                    ? "bg-[#e8f5e9] font-bold text-[#14532d]"
-                                    : rIdx % 2 === 1
-                                    ? "bg-white hover:bg-[#eff6ff]"
-                                    : "bg-[#f9fafb] hover:bg-[#eff6ff]"
-                                }
-                              >
+                              <tr key={rIdx} className="hover:bg-[#eff6ff]/60">
                                 <td className="px-1.5 py-1 border border-[#d1d5db] bg-[#f3f4f6] text-[#6b7280] text-[11px] text-center font-mono select-none">
                                   {rIdx + 1}
                                 </td>
                                 {Array.from({ length: colCount }).map((_, cIdx) => {
-                                  const val = row[cIdx] ?? "";
+                                  const cell = row[cIdx];
+                                  if (cell?.skip) return null;
+                                  const val = cell?.text ?? "";
                                   const isNumeric = /^-?\$?\s?[\d.,]+%?$/.test(val.trim()) && val.trim() !== "";
+                                  const align = cell?.align || (isNumeric && rIdx > 0 ? "right" : "left");
                                   return (
                                     <td
                                       key={cIdx}
-                                      className={`px-2.5 py-1 border border-[#d1d5db] whitespace-nowrap max-w-[260px] truncate ${
-                                        isNumeric && rIdx > 0 ? "text-right tabular-nums" : "text-left"
+                                      colSpan={cell?.colSpan && cell.colSpan > 1 ? cell.colSpan : undefined}
+                                      rowSpan={cell?.rowSpan && cell.rowSpan > 1 ? cell.rowSpan : undefined}
+                                      style={{
+                                        backgroundColor: cell?.bg || undefined,
+                                        color: cell?.color || "#111827",
+                                        fontWeight: cell?.bold ? 700 : undefined,
+                                        fontStyle: cell?.italic ? "italic" : undefined,
+                                        textAlign: align,
+                                        borderColor: cell?.border ? "#94a3b8" : "#e5e7eb",
+                                      }}
+                                      className={`px-2.5 py-1 border whitespace-nowrap ${
+                                        isNumeric ? "tabular-nums" : ""
                                       }`}
                                       title={val}
                                     >

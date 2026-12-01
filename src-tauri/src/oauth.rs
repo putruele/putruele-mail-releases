@@ -23,7 +23,9 @@ pub fn start_google_oauth(cfg: &mut AccountConfig) -> Result<String, String> {
 
     // Abrir navegador del sistema en Windows/Linux/Mac
     #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("cmd").args(["/C", "start", "", &auth_url]).spawn();
+    let _ = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", &auth_url])
+        .spawn();
     #[cfg(not(target_os = "windows"))]
     let _ = std::process::Command::new("xdg-open").arg(&auth_url).spawn();
 

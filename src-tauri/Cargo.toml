@@ -1,6 +1,6 @@
 [package]
 name = "putruele-mail"
-version = "0.1.8"
+version = "0.1.12"
 description = "Gestor de Correos Híbrido (IMAP Gmail + SMTP Allytech)"
 authors = ["Putruele Hnos"]
 edition = "2021"
@@ -34,3 +34,6 @@ reqwest = { version = "0.12", features = ["json"] }
 base64 = "0.22"
 chrono = "0.4"
 dirs = "5"
+zip = { version = "=2.2.2", default-features = false, features = ["deflate"] }
+calamine = "0.26"
+pdf-extract = "0.7"

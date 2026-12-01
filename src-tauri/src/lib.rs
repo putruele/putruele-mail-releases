@@ -214,6 +214,122 @@ fn save_attachment_to_downloads(filename: String, base64_data: String) -> Result
 }
 
 #[tauri::command]
+fn save_attachment_to_path(path: String, base64_data: String) -> Result<String, String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&base64_data)
+        .map_err(|e| format!("Error decodificando adjunto: {e}"))?;
+    std::fs::write(&path, &bytes).map_err(|e| format!("No se pudo guardar archivo: {e}"))?;
+    Ok(path)
+}
+
+fn extract_attachment_text(filename: &str, bytes: &[u8]) -> String {
+    let lower = filename.to_lowercase();
+    if lower.ends_with(".txt")
+        || lower.ends_with(".csv")
+        || lower.ends_with(".json")
+        || lower.ends_with(".xml")
+        || lower.ends_with(".html")
+        || lower.ends_with(".htm")
+        || lower.ends_with(".md")
+        || lower.ends_with(".log")
+    {
+        return String::from_utf8_lossy(bytes).to_lowercase();
+    }
+    if lower.ends_with(".docx") {
+        if let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
+            if let Ok(mut file) = archive.by_name("word/document.xml") {
+                use std::io::Read;
+                let mut xml = String::new();
+                if file.read_to_string(&mut xml).is_ok() {
+                    let mut out = String::with_capacity(xml.len() / 2);
+                    let mut in_tag = false;
+                    for ch in xml.chars() {
+                        if ch == '<' {
+                            in_tag = true;
+                            out.push(' ');
+                        } else if ch == '>' {
+                            in_tag = false;
+                        } else if !in_tag {
+                            out.push(ch);
+                        }
+                    }
+                    return out.to_lowercase();
+                }
+            }
+        }
+        return String::new();
+    }
+    if lower.ends_with(".xlsx") || lower.ends_with(".xlsm") || lower.ends_with(".xls") || lower.ends_with(".ods") {
+        use calamine::Reader;
+        if let Ok(mut wb) = calamine::open_workbook_auto_from_rs(std::io::Cursor::new(bytes)) {
+            let mut out = String::new();
+            for name in wb.sheet_names().to_vec() {
+                if let Ok(range) = wb.worksheet_range(&name) {
+                    for row in range.rows() {
+                        for cell in row {
+                            out.push_str(&cell.to_string());
+                            out.push(' ');
+                        }
+                    }
+                }
+            }
+            return out.to_lowercase();
+        }
+        return String::new();
+    }
+    if lower.ends_with(".pdf") {
+        if let Ok(txt) = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(bytes)) {
+            if let Ok(s) = txt {
+                return s.to_lowercase();
+            }
+        }
+        return String::new();
+    }
+    String::new()
+}
+
+#[tauri::command]
+async fn search_cached_attachments(
+    folder: String,
+    candidates: Vec<(u32, Vec<String>)>,
+    query: String,
+) -> Result<Vec<u32>, String> {
+    tokio::task::spawn_blocking(move || {
+        use base64::Engine;
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut matched = Vec::new();
+        for (uid, filenames) in candidates {
+            let mut hit = false;
+            for fname in filenames {
+                if fname.to_lowercase().contains(&q) {
+                    hit = true;
+                    break;
+                }
+                if let Some(cached) = db::load_cached_attachment(&folder, uid, &fname) {
+                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&cached.base64_data) {
+                        let text = extract_attachment_text(&cached.filename, &bytes);
+                        if text.contains(&q) {
+                            hit = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if hit {
+                matched.push(uid);
+            }
+        }
+        Ok(matched)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn open_attachment_with_os(filename: String, base64_data: String) -> Result<(), String> {
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD
@@ -810,6 +926,8 @@ pub fn run() {
             fetch_attachment_data,
             prefetch_attachment_if_needed,
             save_attachment_to_downloads,
+            save_attachment_to_path,
+            search_cached_attachments,
             open_attachment_with_os,
             prepare_attachment_drag_file,
             prepare_email_drag_file,

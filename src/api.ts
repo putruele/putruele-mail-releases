@@ -74,6 +74,21 @@ export async function saveAttachmentToDownloads(
   return invoke("save_attachment_to_downloads", { filename, base64Data });
 }
 
+export async function saveAttachmentToPath(
+  path: string,
+  base64Data: string
+): Promise<string> {
+  return invoke("save_attachment_to_path", { path, base64Data });
+}
+
+export async function searchCachedAttachments(
+  folder: string,
+  candidates: [number, string[]][],
+  query: string
+): Promise<number[]> {
+  return invoke("search_cached_attachments", { folder, candidates, query });
+}
+
 export async function openAttachmentWithOs(
   filename: string,
   base64Data: string
