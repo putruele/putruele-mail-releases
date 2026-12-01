@@ -88,7 +88,7 @@ import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.20";
+const APP_VERSION = "0.1.22";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -637,6 +637,10 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
     () => localStorage.getItem("pm_sidebar_collapsed") === "1"
   );
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    const saved = Number(localStorage.getItem("pm_sidebar_width") || 224);
+    return Number.isFinite(saved) ? Math.min(440, Math.max(180, saved)) : 224;
+  });
   const [expandedLabelPaths, setExpandedLabelPaths] = useState<Record<string, boolean>>(() => {
     try {
       return JSON.parse(localStorage.getItem("pm_expanded_labels") || "{}");
@@ -1649,16 +1653,20 @@ export default function App() {
   const configRef = useRef(config);
   const syncingRef = useRef(syncing);
   const activeFolderRef = useRef(currentLabel || currentFolder);
+  const offlineModeRef = useRef(offlineMode);
+  const offlineCancelRef = useRef(false);
 
   useEffect(() => { emailsRef.current = emails; }, [emails]);
   useEffect(() => { labelsRef.current = labels; }, [labels]);
   useEffect(() => { configRef.current = config; }, [config]);
   useEffect(() => { syncingRef.current = syncing; }, [syncing]);
   useEffect(() => { activeFolderRef.current = currentLabel || currentFolder; }, [currentFolder, currentLabel]);
+  useEffect(() => { offlineModeRef.current = offlineMode; }, [offlineMode]);
 
   useEffect(() => {
     if (!isTauri() || !config.gmail_email || config.background_sync === false) return;
     const timer = setInterval(async () => {
+      if (offlineModeRef.current || !navigator.onLine) return;
       if (bgBusyRef.current || syncingRef.current || previewLoadingRef.current || sendingRef.current) return;
       const cfg = configRef.current;
       const needsInboxCheck = Date.now() - lastInboxCheckRef.current >= 60_000;
@@ -2618,7 +2626,11 @@ export default function App() {
   }
 
   async function toggleOfflineMode() {
-    if (offlinePrepPct !== null) return;
+    if (offlinePrepPct !== null) {
+      offlineCancelRef.current = true;
+      setOfflinePrepStep("Cancelando preparación...");
+      return;
+    }
     if (offlineMode) {
       setOfflineMode(false);
       try { localStorage.removeItem("pm_offline_mode"); } catch {}
@@ -2638,7 +2650,13 @@ export default function App() {
     }
 
     // Preparar últimos 3 meses (90 días) para uso sin conexión
+    offlineCancelRef.current = false;
     const cutoffSec = Math.floor(Date.now() / 1000) - 90 * 86400;
+    const abortOfflinePrep = () => {
+      setOfflinePrepPct(null);
+      setOfflinePrepStep("");
+      notify("Preparación de Modo Offline cancelada");
+    };
     try {
       setOfflinePrepPct(5);
       setOfflinePrepStep("Sincronizando Recibidos (3 meses)...");
@@ -2646,9 +2664,11 @@ export default function App() {
       let sentList: EmailRecord[] = [];
       if (isTauri()) {
         inboxList = await syncFolder("inbox", 500);
+        if (offlineCancelRef.current) return abortOfflinePrep();
         setOfflinePrepPct(20);
         setOfflinePrepStep("Sincronizando Enviados (3 meses)...");
         sentList = await syncFolder("sent", 300);
+        if (offlineCancelRef.current) return abortOfflinePrep();
         setOfflinePrepPct(35);
         setOfflinePrepStep("Actualizando etiquetas...");
         try {
@@ -2657,6 +2677,7 @@ export default function App() {
         } catch {
           // continuar aunque falle etiquetas
         }
+        if (offlineCancelRef.current) return abortOfflinePrep();
 
         const recentInbox = inboxList.filter((m) => (m.timestamp || 0) >= cutoffSec);
         const recentSent = sentList.filter((m) => (m.timestamp || 0) >= cutoffSec);
@@ -2669,6 +2690,7 @@ export default function App() {
         );
         const totalBodies = missingBodies.length || 1;
         for (let i = 0; i < missingBodies.length; i++) {
+          if (offlineCancelRef.current) return abortOfflinePrep();
           const { folder, mail } = missingBodies[i];
           setOfflinePrepPct(35 + Math.round(((i + 1) / totalBodies) * 40));
           setOfflinePrepStep(`Descargando cuerpos (${i + 1}/${missingBodies.length})...`);
@@ -2682,10 +2704,12 @@ export default function App() {
         const withAtts = toFetchBodies.filter((x) => x.mail.attachments && x.mail.attachments.length > 0);
         const totalAtts = withAtts.length || 1;
         for (let i = 0; i < withAtts.length; i++) {
+          if (offlineCancelRef.current) return abortOfflinePrep();
           const { folder, mail } = withAtts[i];
           setOfflinePrepPct(75 + Math.round(((i + 1) / totalAtts) * 23));
           setOfflinePrepStep(`Descargando adjuntos (${i + 1}/${withAtts.length})...`);
           for (const att of mail.attachments) {
+            if (offlineCancelRef.current) return abortOfflinePrep();
             try {
               await fetchAttachmentData(folder, mail.uid, att.filename);
             } catch {
@@ -2695,6 +2719,7 @@ export default function App() {
         }
       }
 
+      if (offlineCancelRef.current) return abortOfflinePrep();
       setOfflinePrepPct(100);
       setOfflinePrepStep("¡Listo para trabajar sin conexión!");
       setOfflineMode(true);
@@ -3368,21 +3393,21 @@ export default function App() {
             <button
               type="button"
               onClick={toggleOfflineMode}
-              disabled={offlinePrepPct !== null}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition shadow-sm border ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition shadow-sm border cursor-pointer ${
                 offlinePrepPct !== null
-                  ? "bg-sky-500/20 border-sky-400 text-sky-400 animate-pulse"
+                  ? "bg-sky-500/20 border-sky-400 text-sky-400 hover:bg-red-500/20 hover:border-red-400 hover:text-red-400"
                   : offlineMode
                   ? "bg-gradient-to-r from-amber-500 to-orange-600 text-white border-amber-300 shadow-md ring-2 ring-amber-400/50"
                   : networkDown
                   ? "bg-red-500/20 border-red-400 text-red-400"
                   : "bg-[var(--card)] border-[var(--border)] hover:border-[var(--primary)] text-[var(--foreground)]"
               }`}
+              title={offlinePrepPct !== null ? "Clic para detener la preparación Offline" : undefined}
             >
               <span>{offlinePrepPct !== null ? "⏳" : offlineMode ? "✈️" : networkDown ? "⚠️" : "🌐"}</span>
               <span>
                 {offlinePrepPct !== null
-                  ? `Preparando ${offlinePrepPct}%`
+                  ? `Preparando ${offlinePrepPct}% • ✕`
                   : offlineMode
                   ? "MODO OFFLINE"
                   : networkDown
@@ -3585,7 +3610,33 @@ export default function App() {
       {/* BODY */}
       <div className="flex-1 flex min-h-0 px-2 pb-2 gap-2 overflow-hidden">
         {/* SIDEBAR */}
-        <aside className={`relative shrink-0 flex flex-col py-1 transition-all duration-200 ${sidebarCollapsed ? "w-16 pr-0.5" : "w-56 pr-1"}`}>
+        <aside
+          style={{ width: sidebarCollapsed ? 64 : sidebarWidth }}
+          className={`relative shrink-0 flex flex-col py-1 transition-[width] duration-150 ${sidebarCollapsed ? "pr-0.5" : "pr-1.5"}`}
+        >
+          {!sidebarCollapsed && (
+            <div
+              onMouseDown={(e) => {
+                e.preventDefault();
+                const startX = e.clientX;
+                const startW = sidebarWidth;
+                let latestW = startW;
+                const onMove = (ev: MouseEvent) => {
+                  latestW = Math.min(440, Math.max(180, startW + (ev.clientX - startX)));
+                  setSidebarWidth(latestW);
+                };
+                const onUp = () => {
+                  window.removeEventListener("mousemove", onMove);
+                  window.removeEventListener("mouseup", onUp);
+                  try { localStorage.setItem("pm_sidebar_width", String(latestW)); } catch {}
+                };
+                window.addEventListener("mousemove", onMove);
+                window.addEventListener("mouseup", onUp);
+              }}
+              title="Arrastrá para ajustar el ancho del menú lateral"
+              className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize z-20 rounded-full hover:bg-[var(--primary)]/40 active:bg-[var(--primary)]/70 transition-colors"
+            />
+          )}
           <button
             type="button"
             onClick={() => {
@@ -3596,7 +3647,7 @@ export default function App() {
               });
             }}
             title={sidebarCollapsed ? "Expandir menú lateral" : "Contraer menú lateral (solo iconos)"}
-            className="absolute -right-2.5 top-5 z-30 w-5 h-10 rounded-full bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)] hover:bg-[var(--secondary)] text-[var(--foreground)] shadow-md flex items-center justify-center text-xs font-bold transition cursor-pointer"
+            className="absolute -right-2.5 top-1/2 -translate-y-1/2 z-30 w-5 h-11 rounded-full bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)] hover:bg-[var(--secondary)] text-[var(--foreground)] shadow-md flex items-center justify-center text-xs font-bold transition cursor-pointer"
           >
             {sidebarCollapsed ? "›" : "‹"}
           </button>
@@ -3732,13 +3783,37 @@ export default function App() {
           <div className="pt-2">
             <div className={`flex items-center ${sidebarCollapsed ? "justify-center px-1" : "justify-between px-3"} mb-1.5`}>
               {!sidebarCollapsed && <span className="text-sm font-medium">Etiquetas</span>}
-              <button
-                onClick={() => setShowNewLabel(true)}
-                className="p-1 rounded-full hover:bg-[var(--secondary)] text-sm font-bold"
-                title="Crear etiqueta nueva"
-              >
-                +
-              </button>
+              <div className="flex items-center gap-0.5">
+                {!sidebarCollapsed && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!isTauri() || offlineMode || !navigator.onLine) {
+                        notify(offlineMode || !navigator.onLine ? "Sin conexión para refrescar etiquetas" : "Modo vista previa");
+                        return;
+                      }
+                      try {
+                        const refreshed = await syncLabels();
+                        setLabels(refreshed);
+                        notify("✓ Etiquetas actualizadas desde Gmail");
+                      } catch (e: any) {
+                        notify(`Error actualizando etiquetas: ${e}`);
+                      }
+                    }}
+                    className="p-1 rounded-full hover:bg-[var(--secondary)] text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                    title="Actualizar lista de etiquetas desde Gmail"
+                  >
+                    ↻
+                  </button>
+                )}
+                <button
+                  onClick={() => setShowNewLabel(true)}
+                  className="p-1 rounded-full hover:bg-[var(--secondary)] text-sm font-bold"
+                  title="Crear etiqueta nueva"
+                >
+                  +
+                </button>
+              </div>
             </div>
             <nav className="space-y-0.5 text-xs">
               {(() => {
