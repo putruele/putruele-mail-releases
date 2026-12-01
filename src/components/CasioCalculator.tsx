@@ -10,6 +10,7 @@ export function CasioCalculator({ onClose, notify }: CasioCalculatorProps) {
   const [prev, setPrev] = useState<number | null>(null);
   const [op, setOp] = useState<string | null>(null);
   const [resetNext, setResetNext] = useState(false);
+  const [memory, setMemory] = useState<number>(0);
 
   const [pos, setPos] = useState({ x: 90, y: 90 });
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
@@ -28,6 +29,27 @@ export function CasioCalculator({ onClose, notify }: CasioCalculatorProps) {
   }
 
   function press(key: string) {
+    if (key === "MC") {
+      setMemory(0);
+      return;
+    }
+    if (key === "MR") {
+      setCur(formatNum(memory));
+      setResetNext(true);
+      return;
+    }
+    if (key === "M+") {
+      const v = parseFloat(cur);
+      if (!Number.isNaN(v)) setMemory((m) => Number((m + v).toFixed(8)));
+      setResetNext(true);
+      return;
+    }
+    if (key === "M-") {
+      const v = parseFloat(cur);
+      if (!Number.isNaN(v)) setMemory((m) => Number((m - v).toFixed(8)));
+      setResetNext(true);
+      return;
+    }
     if (key === "AC") {
       setCur("0");
       setPrev(null);
@@ -211,22 +233,46 @@ export function CasioCalculator({ onClose, notify }: CasioCalculatorProps) {
           className="rounded-lg px-3 py-2 text-right font-mono"
         >
           <div className="flex items-center justify-between text-[10px] text-[#28331e]/80 h-4">
-            <button
-              onClick={() => {
-                navigator.clipboard?.writeText(cur);
-                notify(`📋 Copiado: ${cur}`);
-              }}
-              className="text-[9px] px-1.5 py-0.5 rounded bg-[#28331e]/15 hover:bg-[#28331e]/25 font-sans font-semibold text-[#1a2212] transition"
-              title="Copiar resultado al portapapeles"
-            >
-              📋 Copiar
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => {
+                  navigator.clipboard?.writeText(cur);
+                  notify(`📋 Copiado: ${cur}`);
+                }}
+                className="text-[9px] px-1.5 py-0.5 rounded bg-[#28331e]/15 hover:bg-[#28331e]/25 font-sans font-semibold text-[#1a2212] transition"
+                title="Copiar resultado al portapapeles"
+              >
+                📋 Copiar
+              </button>
+              {memory !== 0 && (
+                <span className="px-1 rounded bg-[#1a2212] text-[#a1b18a] text-[9px] font-bold tracking-wider" title={`Memoria: ${memory}`}>
+                  M
+                </span>
+              )}
+            </div>
             <span>{prev !== null && op ? `${prev} ${opSymbol}` : ""}</span>
           </div>
           <div className="text-2xl font-bold tracking-wider text-[#151c0f] leading-tight truncate">
             {cur}
           </div>
         </div>
+      </div>
+
+      {/* Memory Keys Row */}
+      <div className="grid grid-cols-4 gap-2 text-[11px] font-bold text-slate-200 mb-2">
+        {["MC", "MR", "M-", "M+"].map((mk) => (
+          <button
+            key={mk}
+            onClick={() => press(mk)}
+            style={{
+              background: "linear-gradient(180deg, #333a47 0%, #20252e 100%)",
+              boxShadow: "0 2px 0 #101318, 0 3px 4px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.16)",
+            }}
+            className="py-1.5 rounded-md active:translate-y-[1px] transition-transform"
+          >
+            {mk}
+          </button>
+        ))}
       </div>
 
       {/* 3D Tactile Keys */}

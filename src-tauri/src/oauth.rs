@@ -223,7 +223,7 @@ pub async fn fetch_google_calendar(access_token: &str) -> Result<Vec<CalendarEve
         return Ok(Vec::new());
     }
     let client = Client::new();
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = (chrono::Utc::now() - chrono::Duration::minutes(15)).to_rfc3339();
     let url = format!(
         "https://www.googleapis.com/calendar/v3/calendars/primary/events?timeMin={}&maxResults=15&singleEvents=true&orderBy=startTime",
         url_encode(&now)
@@ -237,6 +237,11 @@ pub async fn fetch_google_calendar(access_token: &str) -> Result<Vec<CalendarEve
         .json()
         .await
         .map_err(|e| e.to_string())?;
+
+    if let Some(err) = resp.get("error") {
+        let msg = err["message"].as_str().unwrap_or("Error consultando Google Calendar");
+        return Err(format!("Google Calendar API: {msg}"));
+    }
 
     let mut out = Vec::new();
     if let Some(items) = resp["items"].as_array() {

@@ -94,6 +94,10 @@ export interface ChatMessage {
   sender_name: string;
   body: string;
   created_at: string;
+  attachment_url?: string | null;
+  attachment_name?: string | null;
+  attachment_type?: string | null;
+  attachment_path?: string | null;
 }
 
 export interface AttachmentMeta {

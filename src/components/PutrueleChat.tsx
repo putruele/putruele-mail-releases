@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { AccountConfig, ChatChannel, ChatMessage, ChatUser } from "../types";
+import { EMOJI_CATEGORIES } from "../data/emojis";
 
 export const SUPABASE_CHAT_SQL = `-- Copiá y pegá esto en Supabase -> SQL Editor -> Run
 CREATE TABLE IF NOT EXISTS chat_users (
@@ -23,8 +24,18 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   sender_email TEXT NOT NULL,
   sender_name TEXT NOT NULL,
   body TEXT NOT NULL,
+  attachment_url TEXT,
+  attachment_name TEXT,
+  attachment_type TEXT,
+  attachment_path TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.chat_messages
+  ADD COLUMN IF NOT EXISTS attachment_url TEXT,
+  ADD COLUMN IF NOT EXISTS attachment_name TEXT,
+  ADD COLUMN IF NOT EXISTS attachment_type TEXT,
+  ADD COLUMN IF NOT EXISTS attachment_path TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_chat_messages_channel_time
   ON chat_messages (channel_id, created_at DESC);
@@ -48,13 +59,16 @@ CREATE POLICY "allow_all_messages" ON chat_messages FOR ALL USING (true) WITH CH
 
 GRANT ALL ON TABLE public.chat_users TO anon, authenticated;
 GRANT ALL ON TABLE public.chat_channels TO anon, authenticated;
-GRANT ALL ON TABLE public.chat_messages TO anon, authenticated;`;
+GRANT ALL ON TABLE public.chat_messages TO anon, authenticated;
+
+-- Recordá crear el bucket público "chat-attachments" en Storage -> New bucket
+CREATE POLICY "chat_attachments_select" ON storage.objects FOR SELECT USING (bucket_id = 'chat-attachments');
+CREATE POLICY "chat_attachments_insert" ON storage.objects FOR INSERT WITH CHECK (bucket_id = 'chat-attachments');
+CREATE POLICY "chat_attachments_delete" ON storage.objects FOR DELETE USING (bucket_id = 'chat-attachments');`;
 
 const DEFAULT_SUPABASE_URL = "https://tztlgmwmllhjhhzengrp.supabase.co";
 const DEFAULT_SUPABASE_ANON_KEY =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR6dGxnbXdtbGxoamhoemVuZ3JwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYwNDM0NDUsImV4cCI6MjExMTYxOTQ0NX0.EVjPHEHVVAIypxZagN3SzXTbF1V5s5H78jB60682lHI";
-
-const CHAT_EMOJIS = ["😀", "😂", "👍", "🙏", "🔥", "🎉", "✅", "⚠️", "📦", "🚚", "🧾", "🍅", "🍇", "❤️", "👌", "🤝"];
 
 interface PutrueleChatProps {
   config: AccountConfig;
@@ -113,9 +127,50 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [showEmoji, setShowEmoji] = useState(false);
+  const [emojiCatIdx, setEmojiCatIdx] = useState(0);
+  const [pendingFile, setPendingFile] = useState<{ file: File; previewUrl?: string } | null>(null);
+  const [zoomImgUrl, setZoomImgUrl] = useState<string | null>(null);
   const [newChannelName, setNewChannelName] = useState("");
   const [showNewChannel, setShowNewChannel] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  async function compressImageIfNeeded(file: File): Promise<File> {
+    if (!file.type.startsWith("image/") || file.size <= 250 * 1024) return file;
+    return new Promise((resolve) => {
+      const img = new Image();
+      const objUrl = URL.createObjectURL(file);
+      img.onload = () => {
+        URL.revokeObjectURL(objUrl);
+        const maxSide = 1280;
+        let { width, height } = img;
+        if (width > maxSide || height > maxSide) {
+          const ratio = Math.min(maxSide / width, maxSide / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return resolve(file);
+        ctx.drawImage(img, 0, 0, width, height);
+        canvas.toBlob(
+          (blob) => {
+            if (!blob || blob.size >= file.size) return resolve(file);
+            const name = file.name.replace(/\.[^.]+$/, "") + ".jpg";
+            resolve(new File([blob], name, { type: "image/jpeg" }));
+          },
+          "image/jpeg",
+          0.82
+        );
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        resolve(file);
+      };
+      img.src = objUrl;
+    });
+  }
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const lastSeenMsgTsRef = useRef<string>(
@@ -279,12 +334,82 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, activeChannelId]);
 
+  useEffect(() => {
+    if (!configured) return;
+    const cleanupExpired = async () => {
+      try {
+        const cutoffIso = new Date(Date.now() - 7 * 86400 * 1000).toISOString();
+        const expired = (await supaFetch(
+          `chat_messages?attachment_path=not.is.null&created_at=lt.${encodeURIComponent(cutoffIso)}&select=id,attachment_path&limit=30`
+        )) as { id: string; attachment_path: string }[];
+        if (!expired || expired.length === 0) return;
+        for (const row of expired) {
+          if (row.attachment_path) {
+            await fetch(`${supaUrl}/storage/v1/object/chat-attachments/${row.attachment_path}`, {
+              method: "DELETE",
+              headers: { apikey: supaKey, Authorization: `Bearer ${supaKey}` },
+            }).catch(() => {});
+          }
+          await supaFetch(`chat_messages?id=eq.${encodeURIComponent(row.id)}`, {
+            method: "PATCH",
+            body: JSON.stringify({ attachment_url: null, attachment_path: null }),
+          }).catch(() => {});
+        }
+      } catch {
+        // silent
+      }
+    };
+    const t = setTimeout(cleanupExpired, 8000);
+    return () => clearTimeout(t);
+  }, [configured, supaUrl, supaKey]);
+
+  async function handleAttachFile(rawFile: File) {
+    if (rawFile.size > 5 * 1024 * 1024) {
+      onNotify("El archivo supera el límite de 5 MB para el chat");
+      return;
+    }
+    const processed = await compressImageIfNeeded(rawFile);
+    const previewUrl = processed.type.startsWith("image/") ? URL.createObjectURL(processed) : undefined;
+    setPendingFile({ file: processed, previewUrl });
+  }
+
   async function handleSend() {
     const text = draft.trim();
-    if (!text || sending || !configured) return;
+    if ((!text && !pendingFile) || sending || !configured) return;
     setSending(true);
+    const fileSnapshot = pendingFile;
     setDraft("");
+    setPendingFile(null);
     try {
+      let attachment_url: string | null = null;
+      let attachment_name: string | null = null;
+      let attachment_type: string | null = null;
+      let attachment_path: string | null = null;
+
+      if (fileSnapshot) {
+        const safeName = fileSnapshot.file.name.replace(/[^a-zA-Z0-9._-]+/g, "_");
+        const objPath = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}_${safeName}`;
+        const uploadRes = await fetch(`${supaUrl}/storage/v1/object/chat-attachments/${objPath}`, {
+          method: "POST",
+          headers: {
+            apikey: supaKey,
+            Authorization: `Bearer ${supaKey}`,
+            "Content-Type": fileSnapshot.file.type || "application/octet-stream",
+            "x-upsert": "true",
+          },
+          body: fileSnapshot.file,
+        });
+        if (!uploadRes.ok) {
+          const errTxt = await uploadRes.text().catch(() => "");
+          throw new Error(`No se pudo subir el adjunto (${uploadRes.status}): ${errTxt}`);
+        }
+        attachment_path = objPath;
+        attachment_url = `${supaUrl}/storage/v1/object/public/chat-attachments/${objPath}`;
+        attachment_name = fileSnapshot.file.name;
+        attachment_type = fileSnapshot.file.type || "application/octet-stream";
+        if (fileSnapshot.previewUrl) URL.revokeObjectURL(fileSnapshot.previewUrl);
+      }
+
       const inserted = (await supaFetch("chat_messages", {
         method: "POST",
         headers: { Prefer: "return=representation" },
@@ -292,7 +417,11 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
           channel_id: activeChannelId,
           sender_email: myEmail,
           sender_name: myName,
-          body: text,
+          body: text || (attachment_name ? `📎 ${attachment_name}` : ""),
+          attachment_url,
+          attachment_name,
+          attachment_type,
+          attachment_path,
         }),
       })) as ChatMessage[];
       if (inserted && inserted[0]) {
@@ -301,6 +430,7 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
       }
     } catch (e: any) {
       setDraft(text);
+      if (fileSnapshot) setPendingFile(fileSnapshot);
       onNotify(`Error enviando mensaje: ${e?.message || e}`);
     } finally {
       setSending(false);
@@ -596,6 +726,10 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
           )}
           {messages.map((m) => {
             const mine = m.sender_email === myEmail;
+            const isExpired =
+              Boolean(m.attachment_name) &&
+              (!m.attachment_url || Date.now() - new Date(m.created_at).getTime() > 7 * 86400 * 1000);
+            const isImg = Boolean(m.attachment_url && m.attachment_type?.startsWith("image/"));
             return (
               <div key={m.id} className={`flex ${mine ? "justify-end" : "justify-start"}`}>
                 <div
@@ -610,7 +744,34 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
                       {m.sender_name}
                     </div>
                   )}
-                  <div className="whitespace-pre-wrap break-words">{m.body}</div>
+                  {isExpired ? (
+                    <div className="mb-1 px-2.5 py-1.5 rounded-lg bg-black/25 text-[#8696a0] italic text-[11px]">
+                      ⏳ Adjunto expirado (7 días): {m.attachment_name}
+                    </div>
+                  ) : m.attachment_url ? (
+                    isImg ? (
+                      <div className="mb-1.5">
+                        <img
+                          src={m.attachment_url}
+                          alt={m.attachment_name || "Captura"}
+                          onClick={() => setZoomImgUrl(m.attachment_url || null)}
+                          className="max-h-56 rounded-lg border border-white/10 cursor-zoom-in hover:brightness-105 transition"
+                        />
+                      </div>
+                    ) : (
+                      <a
+                        href={m.attachment_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mb-1.5 flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-black/25 hover:bg-black/40 border border-white/10 text-xs font-medium transition"
+                      >
+                        <span>📎</span>
+                        <span className="truncate max-w-[200px]">{m.attachment_name || "Archivo"}</span>
+                        <span className="text-[10px] text-[#53bdeb]">Descargar</span>
+                      </a>
+                    )
+                  ) : null}
+                  {m.body && <div className="whitespace-pre-wrap break-words">{m.body}</div>}
                   <div className="text-[10px] text-[#8696a0] text-right mt-0.5 flex items-center justify-end gap-1">
                     <span>
                       {new Date(m.created_at).toLocaleTimeString([], {
@@ -627,7 +788,36 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
           <div ref={bottomRef} />
         </div>
 
-        {/* INPUT BAR (TEXT + EMOJI ONLY) */}
+        {/* PENDING ATTACHMENT PREVIEW */}
+        {pendingFile && (
+          <div className="px-3 py-2 bg-[#182229] border-t border-[#222e35] flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              {pendingFile.previewUrl ? (
+                <img src={pendingFile.previewUrl} alt="Vista previa" className="h-10 w-10 object-cover rounded border border-white/15" />
+              ) : (
+                <span className="text-lg">📎</span>
+              )}
+              <div className="truncate">
+                <div className="font-semibold text-[#e9edef] truncate">{pendingFile.file.name}</div>
+                <div className="text-[10px] text-[#8696a0]">
+                  {(pendingFile.file.size / 1024).toFixed(0)} KB • Se borra automáticamente en 7 días
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (pendingFile.previewUrl) URL.revokeObjectURL(pendingFile.previewUrl);
+                setPendingFile(null);
+              }}
+              className="px-2 py-1 rounded hover:bg-[#2a3942] text-[#8696a0] hover:text-white"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
+        {/* INPUT BAR (TEXT + EMOJI + ATTACH / PASTE SCREENSHOT) */}
         <div className="relative px-3 py-2.5 bg-[#202c33] border-t border-[#222e35] flex items-center gap-2">
           <button
             type="button"
@@ -637,45 +827,103 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
           >
             😊
           </button>
+          <label
+            className="w-9 h-9 rounded-full hover:bg-[#2a3942] flex items-center justify-center text-lg cursor-pointer"
+            title="Adjuntar archivo o imagen (máx. 5 MB, expira a los 7 días)"
+          >
+            📎
+            <input
+              type="file"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) handleAttachFile(f);
+                e.target.value = "";
+              }}
+            />
+          </label>
           {showEmoji && (
-            <div className="absolute bottom-14 left-3 z-30 bg-[#233138] border border-[#32434c] rounded-xl p-2 shadow-2xl flex flex-wrap gap-1 w-64">
-              {CHAT_EMOJIS.map((em) => (
-                <button
-                  key={em}
-                  type="button"
-                  onClick={() => {
-                    setDraft((d) => d + em);
-                    setShowEmoji(false);
-                  }}
-                  className="w-8 h-8 rounded hover:bg-[#2a3942] flex items-center justify-center text-base cursor-pointer"
-                >
-                  {em}
-                </button>
-              ))}
+            <div className="absolute bottom-14 left-3 z-30 bg-[#233138] border border-[#32434c] rounded-xl p-2 shadow-2xl w-72 space-y-2">
+              <div className="flex gap-1 border-b border-[#32434c] pb-1.5">
+                {EMOJI_CATEGORIES.map((cat, idx) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setEmojiCatIdx(idx)}
+                    title={cat.label}
+                    className={`px-2 py-1 rounded-lg text-sm cursor-pointer transition ${
+                      emojiCatIdx === idx ? "bg-[#00a884]/25 ring-1 ring-[#00a884]" : "hover:bg-[#2a3942]"
+                    }`}
+                  >
+                    {cat.icon}
+                  </button>
+                ))}
+              </div>
+              <div className="text-[10px] text-[#8696a0] px-1 font-semibold">
+                {EMOJI_CATEGORIES[emojiCatIdx]?.label}
+              </div>
+              <div className="flex flex-wrap gap-1 max-h-44 overflow-y-auto">
+                {(EMOJI_CATEGORIES[emojiCatIdx]?.items || []).map((em) => (
+                  <button
+                    key={em}
+                    type="button"
+                    onClick={() => {
+                      setDraft((d) => d + em);
+                    }}
+                    className="w-8 h-8 rounded hover:bg-[#2a3942] flex items-center justify-center text-base cursor-pointer"
+                  >
+                    {em}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
           <input
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            onPaste={(e) => {
+              const items = e.clipboardData?.items;
+              if (!items) return;
+              for (let i = 0; i < items.length; i++) {
+                if (items[i].type.startsWith("image/")) {
+                  const f = items[i].getAsFile();
+                  if (f) {
+                    e.preventDefault();
+                    const named = new File([f], `captura_${Date.now()}.png`, { type: f.type });
+                    handleAttachFile(named);
+                    break;
+                  }
+                }
+              }
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 handleSend();
               }
             }}
-            placeholder="Escribí un mensaje..."
+            placeholder="Escribí un mensaje o pegá una captura (Ctrl+V)..."
             className="flex-1 px-4 py-2 rounded-xl bg-[#2a3942] text-sm text-[#e9edef] placeholder-[#8696a0] focus:outline-none"
           />
           <button
             type="button"
-            disabled={!draft.trim() || sending}
+            disabled={(!draft.trim() && !pendingFile) || sending}
             onClick={handleSend}
             className="px-4 py-2 rounded-xl bg-[#00a884] hover:bg-[#06cf9c] disabled:opacity-40 text-[#111b21] text-xs font-bold cursor-pointer"
           >
-            Enviar ➤
+            {sending ? "Subiendo..." : "Enviar ➤"}
           </button>
         </div>
       </section>
+
+      {zoomImgUrl && (
+        <div
+          onClick={() => setZoomImgUrl(null)}
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-6 cursor-zoom-out"
+        >
+          <img src={zoomImgUrl} alt="Captura ampliada" className="max-w-full max-h-full rounded-xl shadow-2xl" />
+        </div>
+      )}
     </div>
   );
 };

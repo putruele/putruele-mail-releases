@@ -82,8 +82,9 @@ import { SignatureSettings } from "./components/SignatureSettings";
 import { MailRulesSettings } from "./components/MailRulesSettings";
 import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
+import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.17";
+const APP_VERSION = "0.1.18";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -117,18 +118,6 @@ const COLOR_THEMES: Record<string, Record<string, string>> = {
     "--secondary": "#2c2f36",
     "--link": "#60a5fa",
   },
-  "gmail-light": {
-    "--background": "#f6f8fc",
-    "--sidebar": "#f6f8fc",
-    "--card": "#ffffff",
-    "--border": "#e2e8f0",
-    "--foreground": "#1f2937",
-    "--muted-foreground": "#64748b",
-    "--primary": "#1a73e8",
-    "--primary-foreground": "#ffffff",
-    "--secondary": "#eaf1fb",
-    "--link": "#1a73e8",
-  },
   "outlook-blue": {
     "--background": "#eff4fa",
     "--sidebar": "#eff4fa",
@@ -140,6 +129,54 @@ const COLOR_THEMES: Record<string, Record<string, string>> = {
     "--primary-foreground": "#ffffff",
     "--secondary": "#e1ecf7",
     "--link": "#0f6cbd",
+  },
+  "azul-marino-pro": {
+    "--background": "#0b1526",
+    "--sidebar": "#0f1e36",
+    "--card": "#132642",
+    "--border": "#23426e",
+    "--foreground": "#e2e8f0",
+    "--muted-foreground": "#94a3b8",
+    "--primary": "#38bdf8",
+    "--primary-foreground": "#0b1526",
+    "--secondary": "#1a3357",
+    "--link": "#7dd3fc",
+  },
+  "azul-ejecutivo": {
+    "--background": "#e8effa",
+    "--sidebar": "#dce8fb",
+    "--card": "#ffffff",
+    "--border": "#bfd2f0",
+    "--foreground": "#0f172a",
+    "--muted-foreground": "#475569",
+    "--primary": "#1d4ed8",
+    "--primary-foreground": "#ffffff",
+    "--secondary": "#c7dbfa",
+    "--link": "#1d4ed8",
+  },
+  "verde-bosque": {
+    "--background": "#071713",
+    "--sidebar": "#0a1f19",
+    "--card": "#0e2922",
+    "--border": "#1d4d40",
+    "--foreground": "#ecfdf5",
+    "--muted-foreground": "#9ca3af",
+    "--primary": "#10b981",
+    "--primary-foreground": "#052e16",
+    "--secondary": "#14382f",
+    "--link": "#34d399",
+  },
+  "grafito-ambar": {
+    "--background": "#111113",
+    "--sidebar": "#16161a",
+    "--card": "#1c1c22",
+    "--border": "#33333d",
+    "--foreground": "#fafafa",
+    "--muted-foreground": "#a1a1aa",
+    "--primary": "#f59e0b",
+    "--primary-foreground": "#18181b",
+    "--secondary": "#27272e",
+    "--link": "#fbbf24",
   },
   "agro-green": {
     "--background": "#f3f7f4",
@@ -374,6 +411,7 @@ export default function App() {
 
   const [showPrintPreview, setShowPrintPreview] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [composeEmojiCatIdx, setComposeEmojiCatIdx] = useState(0);
 
   function handlePrintMail(mail: EmailRecord) {
     setPrintingMail(mail);
@@ -3319,9 +3357,13 @@ export default function App() {
                   e.stopPropagation();
                   openNewCompose();
                 }}
-                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold text-sm shadow-md cursor-pointer hover:brightness-110 active:scale-[0.98] transition"
+                className="group flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold text-sm shadow-md cursor-pointer hover:brightness-110 active:scale-[0.98] transition"
               >
-                ✏️ <span>Redactar</span>
+                <span className="relative inline-flex items-center">
+                  <span className="anim-pencil inline-block">✏️</span>
+                  <span className="anim-line absolute -bottom-0.5 left-0 h-[2px] bg-current/80 rounded-full w-0" />
+                </span>
+                <span>Redactar</span>
               </button>
             </div>
           </div>
@@ -5203,30 +5245,57 @@ export default function App() {
               </div>
               <div className="px-4 py-2.5 border-t border-[var(--border)] flex justify-between items-center relative">
                 <div className="flex items-center gap-2">
-                  <button onClick={handleSend} disabled={sending} className="px-4 py-1.5 rounded-full bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-semibold">
-                    {sending ? "Enviando..." : "Enviar"}
+                  <button
+                    onClick={handleSend}
+                    disabled={sending}
+                    className="group inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-semibold hover:brightness-110 transition cursor-pointer"
+                  >
+                    <span>{sending ? "Enviando..." : "Enviar"}</span>
+                    {!sending && (
+                      <svg className="anim-plane w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M22 2L11 13" />
+                        <path d="M22 2L15 22L11 13L2 9L22 2Z" />
+                      </svg>
+                    )}
                   </button>
-                  <label className="cursor-pointer p-1.5 rounded hover:bg-[var(--secondary)]" title="Adjuntar archivos">
-                    📎
+                  <label className="group cursor-pointer p-1.5 rounded-full hover:bg-[var(--secondary)]" title="Adjuntar archivos">
+                    <span className="anim-clip inline-block">📎</span>
                     <input type="file" multiple className="hidden" onChange={(e) => handleAttachFiles(e.target.files)} />
                   </label>
                   <button
                     type="button"
                     onClick={() => setShowEmojiPicker((v) => !v)}
-                    className={`p-1.5 rounded hover:bg-[var(--secondary)] text-sm transition ${showEmojiPicker ? "bg-[var(--secondary)]" : ""}`}
+                    className={`group p-1.5 rounded-full hover:bg-[var(--secondary)] text-sm transition ${showEmojiPicker ? "bg-[var(--secondary)]" : ""}`}
                     title="Insertar emoticón compatible"
                   >
-                    😊
+                    <span className="anim-emoji inline-block">😊</span>
                   </button>
                 </div>
                 {showEmojiPicker && (
-                  <div className="absolute left-3 bottom-full mb-2 z-50 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl p-2.5 w-64">
-                    <div className="flex items-center justify-between text-[11px] text-[var(--muted-foreground)] mb-1.5 px-1">
-                      <span>Emoticones (Unicode)</span>
-                      <button onClick={() => setShowEmojiPicker(false)} className="hover:text-[var(--foreground)]">✕</button>
+                  <div className="absolute left-3 bottom-full mb-2 z-50 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl p-2.5 w-72 space-y-2">
+                    <div className="flex items-center justify-between border-b border-[var(--border)] pb-1.5">
+                      <div className="flex gap-1">
+                        {EMOJI_CATEGORIES.map((cat, idx) => (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            onClick={() => setComposeEmojiCatIdx(idx)}
+                            title={cat.label}
+                            className={`px-2 py-1 rounded-lg text-sm cursor-pointer transition ${
+                              composeEmojiCatIdx === idx ? "bg-[var(--primary)]/20 ring-1 ring-[var(--primary)]" : "hover:bg-[var(--secondary)]"
+                            }`}
+                          >
+                            {cat.icon}
+                          </button>
+                        ))}
+                      </div>
+                      <button onClick={() => setShowEmojiPicker(false)} className="text-xs px-1.5 hover:text-[var(--foreground)] text-[var(--muted-foreground)]">✕</button>
                     </div>
-                    <div className="grid grid-cols-8 gap-1">
-                      {["😀","😃","😄","😁","😅","😂","🙂","😉","😊","😍","🥰","😘","🤔","👍","👏","🙏","🤝","✅","❌","⚠️","🔥","💡","📎","📄","📊","📅","⏰","📧","🎉","🚀","❤️","⭐"].map((em) => (
+                    <div className="text-[10px] text-[var(--muted-foreground)] px-1 font-semibold">
+                      {EMOJI_CATEGORIES[composeEmojiCatIdx]?.label}
+                    </div>
+                    <div className="grid grid-cols-8 gap-1 max-h-44 overflow-y-auto">
+                      {(EMOJI_CATEGORIES[composeEmojiCatIdx]?.items || []).map((em) => (
                         <button
                           key={em}
                           type="button"
@@ -5239,9 +5308,8 @@ export default function App() {
                             } else {
                               setComposeBody((prev) => prev + em);
                             }
-                            setShowEmojiPicker(false);
                           }}
-                          className="p-1 rounded hover:bg-[var(--secondary)] text-base leading-none text-center"
+                          className="p-1 rounded hover:bg-[var(--secondary)] text-base leading-none text-center cursor-pointer"
                         >
                           {em}
                         </button>
@@ -5643,37 +5711,54 @@ export default function App() {
                     <button
                       type="button"
                       onClick={async () => {
-                        const url = (config.calendar_ics_url || "").trim();
-                        if (!url) {
-                          notify("Pegá primero la dirección secreta .ics");
-                          return;
-                        }
                         if (!isTauri()) {
-                          notify("La prueba .ics funciona en la app de Windows");
+                          notify("La prueba de calendario funciona en la app de Windows");
                           return;
                         }
-                        try {
-                          const evs = await fetchIcsEvents(url);
-                          if (evs.length === 0) {
-                            notify("📅 Conexión OK, pero no hay eventos próximos en las próximas 48 hs");
-                          } else {
-                            const nextEv = evs[0];
-                            const when = new Date(nextEv.start_ts * 1000).toLocaleString("es-AR", {
-                              day: "2-digit",
-                              month: "2-digit",
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            });
-                            notify(`📅 ${evs.length} evento(s) próximos. Próximo: "${nextEv.summary}" (${when})`);
-                            sendNativeNotification("📅 Prueba de Calendario OK", `Próximo: ${nextEv.summary} (${when})`).catch(() => {});
+                        const parts: string[] = [];
+                        if (config.oauth_access_token || config.oauth_refresh_token) {
+                          try {
+                            const oEvs = await getGoogleCalendar();
+                            if (oEvs.length === 0) {
+                              parts.push("OAuth 2.0: OK (0 próximos)");
+                            } else {
+                              parts.push(`OAuth 2.0: ${oEvs.length} evento(s) — Próximo: "${oEvs[0].title}" (${oEvs[0].day} ${oEvs[0].time})`);
+                              sendNativeNotification("📅 Calendario OAuth OK", `${oEvs[0].title} (${oEvs[0].day} ${oEvs[0].time})`).catch(() => {});
+                            }
+                          } catch (e: any) {
+                            parts.push(`OAuth Error: ${e}`);
                           }
-                        } catch (e: any) {
-                          notify(`Error probando .ics: ${e}`);
+                        }
+                        const url = (config.calendar_ics_url || "").trim();
+                        if (url) {
+                          try {
+                            const evs = await fetchIcsEvents(url);
+                            if (evs.length === 0) {
+                              parts.push(".ics: OK (0 en próximas 48 hs)");
+                            } else {
+                              const nextEv = evs[0];
+                              const when = new Date(nextEv.start_ts * 1000).toLocaleString("es-AR", {
+                                day: "2-digit",
+                                month: "2-digit",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              });
+                              parts.push(`.ics: ${evs.length} evento(s) — Próximo: "${nextEv.summary}" (${when})`);
+                              sendNativeNotification("📅 Calendario .ics OK", `Próximo: ${nextEv.summary} (${when})`).catch(() => {});
+                            }
+                          } catch (e: any) {
+                            parts.push(`.ics Error: ${e}`);
+                          }
+                        }
+                        if (parts.length === 0) {
+                          notify("Configurá OAuth 2.0 o pegá la dirección secreta .ics");
+                        } else {
+                          notify(`📅 ${parts.join(" | ")}`);
                         }
                       }}
                       className="px-3 py-2 rounded bg-[var(--secondary)] hover:bg-[var(--secondary)]/80 border border-[var(--border)] text-xs font-medium whitespace-nowrap"
                     >
-                      🧪 Probar calendario .ics
+                      🧪 Probar calendario
                     </button>
                   </div>
                   <div className="text-[10px] text-[var(--muted-foreground)] mt-1">
