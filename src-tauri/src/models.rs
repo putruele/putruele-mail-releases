@@ -140,7 +140,7 @@ impl Default for AccountConfig {
             sig_reply_id: String::new(),
             supabase_url: default_supabase_url(),
             supabase_anon_key: default_supabase_anon_key(),
-            chat_allowed_domains: "putruele.com.ar".to_string(),
+            chat_allowed_domains: "putruele.com.ar, bodegaputruele.com".to_string(),
             chat_allowed_emails: String::new(),
             rules: Vec::new(),
             calendar_ics_url: String::new(),

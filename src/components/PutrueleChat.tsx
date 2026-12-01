@@ -83,7 +83,11 @@ function isEmailAllowed(email: string, domainsCsv: string, emailsCsv: string): b
   const e = email.trim().toLowerCase();
   if (!e.includes("@")) return false;
   const domain = e.split("@")[1] || "";
-  const allowedDomains = domainsCsv
+  const effectiveDomainsCsv =
+    domainsCsv.trim().toLowerCase() === "putruele.com.ar"
+      ? "putruele.com.ar, bodegaputruele.com"
+      : domainsCsv;
+  const allowedDomains = effectiveDomainsCsv
     .split(/[,\s;]+/)
     .map((s) => s.trim().toLowerCase().replace(/^@/, ""))
     .filter(Boolean);

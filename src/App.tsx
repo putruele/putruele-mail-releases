@@ -88,7 +88,7 @@ import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.19";
+const APP_VERSION = "0.1.20";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -637,6 +637,13 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
     () => localStorage.getItem("pm_sidebar_collapsed") === "1"
   );
+  const [expandedLabelPaths, setExpandedLabelPaths] = useState<Record<string, boolean>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("pm_expanded_labels") || "{}");
+    } catch {
+      return {};
+    }
+  });
   const [calendarBeacon, setCalendarBeacon] = useState<{
     id: string;
     title: string;
@@ -3734,166 +3741,284 @@ export default function App() {
               </button>
             </div>
             <nav className="space-y-0.5 text-xs">
-              {labels
-                .filter((l) => {
+              {(() => {
+                type LabelTreeNode = {
+                  fullPath: string;
+                  segment: string;
+                  label?: LabelInfo;
+                  children: LabelTreeNode[];
+                };
+                const visibleLabels = labels.filter((l) => {
                   if (!l.synced) return false;
                   const mode = labelPrefs[l.id]?.showMode || "show";
                   if (showHiddenLabels) return true;
                   if (mode === "hide") return false;
                   if (mode === "unread") return (unreadCounts[l.id] || 0) > 0;
                   return true;
-                })
-                .map((l) => {
-                  const pref = labelPrefs[l.id] || {};
-                  const dotColor = pref.color || l.color;
+                });
+
+                const rootNodes: LabelTreeNode[] = [];
+                const nodeByPath = new Map<string, LabelTreeNode>();
+
+                for (const l of visibleLabels) {
+                  const parts = l.name.split(/(?<!\s)\/(?!\s)/).filter(Boolean);
+                  const segments = parts.length > 0 ? parts : [l.name];
+                  let parentList = rootNodes;
+                  let runningPath = "";
+                  for (let idx = 0; idx < segments.length; idx++) {
+                    const seg = segments[idx];
+                    runningPath = runningPath ? `${runningPath}/${seg}` : seg;
+                    let node = nodeByPath.get(runningPath);
+                    if (!node) {
+                      node = { fullPath: runningPath, segment: seg, children: [] };
+                      nodeByPath.set(runningPath, node);
+                      parentList.push(node);
+                    }
+                    if (idx === segments.length - 1) {
+                      node.label = l;
+                    }
+                    parentList = node.children;
+                  }
+                }
+
+                const sortNodes = (nodes: LabelTreeNode[]) => {
+                  nodes.sort((a, b) => a.segment.localeCompare(b.segment, "es", { sensitivity: "base" }));
+                  for (const n of nodes) sortNodes(n.children);
+                };
+                sortNodes(rootNodes);
+
+                const toggleExpand = (path: string) => {
+                  setExpandedLabelPaths((prev) => {
+                    const next = { ...prev, [path]: !prev[path] };
+                    try { localStorage.setItem("pm_expanded_labels", JSON.stringify(next)); } catch {}
+                    return next;
+                  });
+                };
+
+                const renderNode = (node: LabelTreeNode, depth: number): React.ReactNode => {
+                  const l = node.label;
+                  const hasChildren = node.children.length > 0;
+                  const isExpanded = Boolean(expandedLabelPaths[node.fullPath]);
+                  const pref = l ? (labelPrefs[l.id] || {}) : {};
+                  const dotColor = pref.color || l?.color || "#64748b";
                   const showMode = pref.showMode || "show";
+                  const unread = l ? (unreadCounts[l.id] || 0) : 0;
+
+                  if (sidebarCollapsed) {
+                    if (depth > 0) return null;
+                    return (
+                      <div key={node.fullPath} className="relative group">
+                        <div
+                          title={node.segment}
+                          onClick={() => {
+                            if (l) {
+                              setCurrentLabel(l.id);
+                              setReadingFull(false);
+                              setCurrentPage(0);
+                              if (isTauri()) handleSync(l.id);
+                            }
+                          }}
+                          onDragOver={(e) => { if (l) e.preventDefault(); }}
+                          onDrop={(e) => {
+                            if (!l) return;
+                            e.preventDefault();
+                            const uid = Number(e.dataTransfer.getData("text/plain"));
+                            if (uid) handleMoveToLabel(uid, l.id);
+                          }}
+                          className={`w-full flex items-center justify-center px-2 py-2 rounded-full transition cursor-pointer ${
+                            l && currentLabel === l.id ? "bg-[var(--primary)]/20 font-semibold" : "hover:bg-[var(--secondary)]"
+                          }`}
+                        >
+                          <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: dotColor }} />
+                        </div>
+                      </div>
+                    );
+                  }
+
                   return (
-                    <div key={l.id} className="relative group">
-                      <div
-                        title={l.name}
-                        onClick={() => { setCurrentLabel(l.id); setReadingFull(false); setCurrentPage(0); if (isTauri()) handleSync(l.id); }}
-                        onDragOver={(e) => e.preventDefault()}
-                        onDrop={(e) => {
-                          e.preventDefault();
-                          const uid = Number(e.dataTransfer.getData("text/plain"));
-                          if (uid) handleMoveToLabel(uid, l.id);
-                        }}
-                        className={`w-full flex items-center ${sidebarCollapsed ? "justify-center px-2 py-2" : "gap-2.5 px-3 py-1.5"} rounded-full transition cursor-pointer ${
-                          currentLabel === l.id ? "bg-[var(--primary)]/20 font-semibold" : "hover:bg-[var(--secondary)]"
-                        }`}
-                      >
-                        <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: dotColor }} />
-                        {!sidebarCollapsed && <span className="truncate flex-1 text-left">{l.name}</span>}
-                        {!sidebarCollapsed && (unreadCounts[l.id] || 0) > 0 && (
-                          <span className="text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-[var(--primary)]/20 text-[var(--primary)]">
-                            {unreadCounts[l.id]}
-                          </span>
-                        )}
-                        {!sidebarCollapsed && (
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setLabelMenuId(labelMenuId === l.id ? null : l.id);
-                            }}
-                            className="opacity-0 group-hover:opacity-100 px-1 rounded hover:bg-[var(--background)] text-[var(--muted-foreground)] font-bold"
-                            title="Opciones de etiqueta"
+                    <div key={node.fullPath}>
+                      <div className="relative group">
+                        <div
+                          title={node.fullPath}
+                          style={{ paddingLeft: `${8 + depth * 14}px` }}
+                          onClick={() => {
+                            if (l) {
+                              setCurrentLabel(l.id);
+                              setReadingFull(false);
+                              setCurrentPage(0);
+                              if (isTauri()) handleSync(l.id);
+                            } else if (hasChildren) {
+                              toggleExpand(node.fullPath);
+                            }
+                          }}
+                          onDragOver={(e) => { if (l) e.preventDefault(); }}
+                          onDrop={(e) => {
+                            if (!l) return;
+                            e.preventDefault();
+                            const uid = Number(e.dataTransfer.getData("text/plain"));
+                            if (uid) handleMoveToLabel(uid, l.id);
+                          }}
+                          className={`w-full flex items-center gap-1.5 pr-2 py-1.5 rounded-full transition cursor-pointer ${
+                            l && currentLabel === l.id ? "bg-[var(--primary)]/20 font-semibold" : "hover:bg-[var(--secondary)]"
+                          }`}
+                        >
+                          {hasChildren ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleExpand(node.fullPath);
+                              }}
+                              className="w-4 h-4 flex items-center justify-center rounded hover:bg-[var(--background)] text-[10px] text-[var(--muted-foreground)] shrink-0"
+                              title={isExpanded ? "Contraer subetiquetas" : "Expandir subetiquetas"}
+                            >
+                              {isExpanded ? "▾" : "▸"}
+                            </button>
+                          ) : (
+                            <span className="w-4 shrink-0" />
+                          )}
+                          <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: dotColor }} />
+                          <span className="truncate flex-1 text-left">{node.segment}</span>
+                          {unread > 0 && (
+                            <span className="text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-[var(--primary)]/20 text-[var(--primary)]">
+                              {unread}
+                            </span>
+                          )}
+                          {l && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setLabelMenuId(labelMenuId === l.id ? null : l.id);
+                              }}
+                              className="opacity-0 group-hover:opacity-100 px-1 rounded hover:bg-[var(--background)] text-[var(--muted-foreground)] font-bold"
+                              title="Opciones de etiqueta"
+                            >
+                              ⋮
+                            </button>
+                          )}
+                        </div>
+                        {l && labelMenuId === l.id && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="fixed left-52 z-50 w-56 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-2 text-xs space-y-1"
                           >
-                            ⋮
-                          </button>
+                            <div className="px-3 py-1">
+                              <div className="text-[11px] text-[var(--muted-foreground)] mb-1.5">Color de la etiqueta</div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {["#10b981", "#3b82f6", "#8b5cf6", "#ef4444", "#f59e0b", "#ec4899", "#14b8a6", "#71717a"].map((c) => (
+                                  <button
+                                    key={c}
+                                    onClick={() => setLabelPrefs((p) => ({ ...p, [l.id]: { ...p[l.id], color: c } }))}
+                                    className={`w-4 h-4 rounded-full border ${dotColor === c ? "ring-2 ring-[var(--primary)]" : "border-white/20"}`}
+                                    style={{ background: c }}
+                                  />
+                                ))}
+                              </div>
+                            </div>
+                            <div className="border-t border-[var(--border)] my-1" />
+                            <div className="px-3 py-0.5 text-[11px] text-[var(--muted-foreground)]">En la lista de etiquetas</div>
+                            {(
+                              [
+                                ["show", "Mostrar"],
+                                ["unread", "Mostrar si hay sin leer"],
+                                ["hide", "Ocultar"],
+                              ] as const
+                            ).map(([mode, txt]) => (
+                              <button
+                                key={mode}
+                                onClick={() => {
+                                  setLabelPrefs((p) => ({ ...p, [l.id]: { ...p[l.id], showMode: mode } }));
+                                  setLabelMenuId(null);
+                                }}
+                                className="w-full text-left px-3 py-1 hover:bg-[var(--secondary)] flex items-center gap-2"
+                              >
+                                <span className="w-3">{showMode === mode ? "✓" : ""}</span>
+                                <span>{txt}</span>
+                              </button>
+                            ))}
+                            <div className="border-t border-[var(--border)] my-1" />
+                            <button
+                              onClick={async () => {
+                                setLabelMenuId(null);
+                                const nuevo = window.prompt("Nuevo nombre de la etiqueta:", l.name);
+                                if (!nuevo || !nuevo.trim() || nuevo.trim() === l.name) return;
+                                try {
+                                  if (isTauri()) {
+                                    await renameGmailLabel(l.id, nuevo.trim());
+                                    const refreshed = await syncLabels();
+                                    setLabels(refreshed);
+                                  } else {
+                                    setLabels((prev) => prev.map((x) => (x.id === l.id ? { ...x, id: nuevo.trim(), name: nuevo.trim() } : x)));
+                                  }
+                                  notify(`✓ Etiqueta renombrada a "${nuevo.trim()}" en Gmail`);
+                                } catch (e: any) {
+                                  notify(`Error renombrando: ${e}`);
+                                }
+                              }}
+                              className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)]"
+                            >
+                              ✏️ Modificar
+                            </button>
+                            <button
+                              onClick={async () => {
+                                setLabelMenuId(null);
+                                if (!window.confirm(`¿Eliminar la etiqueta "${l.name}" también en Gmail web?`)) return;
+                                try {
+                                  if (isTauri()) {
+                                    await deleteGmailLabel(l.id);
+                                    const refreshed = await syncLabels();
+                                    setLabels(refreshed);
+                                  } else {
+                                    setLabels((prev) => prev.filter((x) => x.id !== l.id));
+                                  }
+                                  if (currentLabel === l.id) { setCurrentLabel(null); setCurrentFolder("inbox"); }
+                                  notify(`✓ Etiqueta "${l.name}" eliminada de Gmail`);
+                                } catch (e: any) {
+                                  notify(`Error eliminando: ${e}`);
+                                }
+                              }}
+                              className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)] text-[var(--error)]"
+                            >
+                              🗑️ Eliminar etiqueta
+                            </button>
+                            <button
+                              onClick={async () => {
+                                setLabelMenuId(null);
+                                const sub = window.prompt(`Nueva subetiqueta dentro de "${l.name}":`);
+                                if (!sub || !sub.trim()) return;
+                                const fullName = `${l.id}/${sub.trim()}`;
+                                try {
+                                  if (isTauri()) {
+                                    await createGmailLabel(fullName);
+                                    const refreshed = await syncLabels();
+                                    setLabels(refreshed);
+                                  } else {
+                                    setLabels((prev) => [...prev, { id: fullName, name: fullName, color: dotColor, synced: true }]);
+                                  }
+                                  setExpandedLabelPaths((prev) => ({ ...prev, [node.fullPath]: true }));
+                                  notify(`✓ Subetiqueta "${fullName}" creada en Gmail`);
+                                } catch (e: any) {
+                                  notify(`Error creando subetiqueta: ${e}`);
+                                }
+                              }}
+                              className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)]"
+                            >
+                              ➕ Añadir subetiqueta
+                            </button>
+                          </div>
                         )}
                       </div>
-                      {labelMenuId === l.id && (
-                        <div
-                          onClick={(e) => e.stopPropagation()}
-                          className="fixed left-52 z-50 w-56 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-2 text-xs space-y-1"
-                        >
-                          <div className="px-3 py-1">
-                            <div className="text-[11px] text-[var(--muted-foreground)] mb-1.5">Color de la etiqueta</div>
-                            <div className="flex flex-wrap gap-1.5">
-                              {["#10b981", "#3b82f6", "#8b5cf6", "#ef4444", "#f59e0b", "#ec4899", "#14b8a6", "#71717a"].map((c) => (
-                                <button
-                                  key={c}
-                                  onClick={() => setLabelPrefs((p) => ({ ...p, [l.id]: { ...p[l.id], color: c } }))}
-                                  className={`w-4 h-4 rounded-full border ${dotColor === c ? "ring-2 ring-[var(--primary)]" : "border-white/20"}`}
-                                  style={{ background: c }}
-                                />
-                              ))}
-                            </div>
-                          </div>
-                          <div className="border-t border-[var(--border)] my-1" />
-                          <div className="px-3 py-0.5 text-[11px] text-[var(--muted-foreground)]">En la lista de etiquetas</div>
-                          {(
-                            [
-                              ["show", "Mostrar"],
-                              ["unread", "Mostrar si hay sin leer"],
-                              ["hide", "Ocultar"],
-                            ] as const
-                          ).map(([mode, txt]) => (
-                            <button
-                              key={mode}
-                              onClick={() => {
-                                setLabelPrefs((p) => ({ ...p, [l.id]: { ...p[l.id], showMode: mode } }));
-                                setLabelMenuId(null);
-                              }}
-                              className="w-full text-left px-3 py-1 hover:bg-[var(--secondary)] flex items-center gap-2"
-                            >
-                              <span className="w-3">{showMode === mode ? "✓" : ""}</span>
-                              <span>{txt}</span>
-                            </button>
-                          ))}
-                          <div className="border-t border-[var(--border)] my-1" />
-                          <button
-                            onClick={async () => {
-                              setLabelMenuId(null);
-                              const nuevo = window.prompt("Nuevo nombre de la etiqueta:", l.name);
-                              if (!nuevo || !nuevo.trim() || nuevo.trim() === l.name) return;
-                              try {
-                                if (isTauri()) {
-                                  await renameGmailLabel(l.id, nuevo.trim());
-                                  const refreshed = await syncLabels();
-                                  setLabels(refreshed);
-                                } else {
-                                  setLabels((prev) => prev.map((x) => (x.id === l.id ? { ...x, id: nuevo.trim(), name: nuevo.trim() } : x)));
-                                }
-                                notify(`✓ Etiqueta renombrada a "${nuevo.trim()}" en Gmail`);
-                              } catch (e: any) {
-                                notify(`Error renombrando: ${e}`);
-                              }
-                            }}
-                            className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)]"
-                          >
-                            ✏️ Modificar
-                          </button>
-                          <button
-                            onClick={async () => {
-                              setLabelMenuId(null);
-                              if (!window.confirm(`¿Eliminar la etiqueta "${l.name}" también en Gmail web?`)) return;
-                              try {
-                                if (isTauri()) {
-                                  await deleteGmailLabel(l.id);
-                                  const refreshed = await syncLabels();
-                                  setLabels(refreshed);
-                                } else {
-                                  setLabels((prev) => prev.filter((x) => x.id !== l.id));
-                                }
-                                if (currentLabel === l.id) { setCurrentLabel(null); setCurrentFolder("inbox"); }
-                                notify(`✓ Etiqueta "${l.name}" eliminada de Gmail`);
-                              } catch (e: any) {
-                                notify(`Error eliminando: ${e}`);
-                              }
-                            }}
-                            className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)] text-[var(--error)]"
-                          >
-                            🗑️ Eliminar etiqueta
-                          </button>
-                          <button
-                            onClick={async () => {
-                              setLabelMenuId(null);
-                              const sub = window.prompt(`Nueva subetiqueta dentro de "${l.name}":`);
-                              if (!sub || !sub.trim()) return;
-                              const fullName = `${l.id}/${sub.trim()}`;
-                              try {
-                                if (isTauri()) {
-                                  await createGmailLabel(fullName);
-                                  const refreshed = await syncLabels();
-                                  setLabels(refreshed);
-                                } else {
-                                  setLabels((prev) => [...prev, { id: fullName, name: fullName, color: dotColor, synced: true }]);
-                                }
-                                notify(`✓ Subetiqueta "${fullName}" creada en Gmail`);
-                              } catch (e: any) {
-                                notify(`Error creando subetiqueta: ${e}`);
-                              }
-                            }}
-                            className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)]"
-                          >
-                            ➕ Añadir subetiqueta
-                          </button>
+                      {hasChildren && isExpanded && (
+                        <div className="space-y-0.5">
+                          {node.children.map((child) => renderNode(child, depth + 1))}
                         </div>
                       )}
                     </div>
                   );
-                })}
+                };
+
+                return rootNodes.map((n) => renderNode(n, 0));
+              })()}
               {labels.some((l) => (labelPrefs[l.id]?.showMode || "show") !== "show") && (
                 <button
                   onClick={() => setShowHiddenLabels(!showHiddenLabels)}
@@ -6203,9 +6328,9 @@ export default function App() {
                   <label className="block space-y-1">
                     <span className="text-[var(--muted-foreground)]">Dominios permitidos (separados por coma):</span>
                     <input
-                      value={config.chat_allowed_domains ?? "putruele.com.ar"}
+                      value={config.chat_allowed_domains ?? "putruele.com.ar, bodegaputruele.com"}
                       onChange={(e) => setConfig({ ...config, chat_allowed_domains: e.target.value })}
-                      placeholder="putruele.com.ar, conosurargentina.com"
+                      placeholder="putruele.com.ar, bodegaputruele.com"
                       className="w-full px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)]"
                     />
                   </label>
