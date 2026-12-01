@@ -224,52 +224,78 @@ pub async fn fetch_google_calendar(access_token: &str) -> Result<Vec<CalendarEve
     }
     let client = Client::new();
     let now = (chrono::Utc::now() - chrono::Duration::minutes(15)).to_rfc3339();
-    let url = format!(
-        "https://www.googleapis.com/calendar/v3/calendars/primary/events?timeMin={}&maxResults=15&singleEvents=true&orderBy=startTime",
-        url_encode(&now)
-    );
-    let resp: Value = client
-        .get(&url)
+
+    // Fetch all calendars (Matias, Liquidaciones, Familia, etc.)
+    let mut cal_ids: Vec<(String, String)> = Vec::new();
+    if let Ok(cal_resp) = client
+        .get("https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=reader")
         .bearer_auth(access_token)
         .send()
         .await
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
-
-    if let Some(err) = resp.get("error") {
-        let msg = err["message"].as_str().unwrap_or("Error consultando Google Calendar");
-        return Err(format!("Google Calendar API: {msg}"));
+    {
+        if let Ok(cal_json) = cal_resp.json::<Value>().await {
+            if let Some(err) = cal_json.get("error") {
+                let msg = err["message"].as_str().unwrap_or("Error consultando Google Calendar");
+                return Err(format!("Google Calendar API: {msg}"));
+            }
+            if let Some(cals) = cal_json["items"].as_array() {
+                for c in cals {
+                    if let Some(cid) = c["id"].as_str() {
+                        if c["selected"].as_bool() == Some(false) {
+                            continue;
+                        }
+                        let bg = c["backgroundColor"].as_str().unwrap_or("#3b82f6").to_string();
+                        cal_ids.push((cid.to_string(), bg));
+                    }
+                }
+            }
+        }
+    }
+    if cal_ids.is_empty() {
+        cal_ids.push(("primary".to_string(), "#3b82f6".to_string()));
     }
 
     let mut out = Vec::new();
-    if let Some(items) = resp["items"].as_array() {
-        for item in items {
-            let id = item["id"].as_str().unwrap_or("").to_string();
-            let title = item["summary"].as_str().unwrap_or("(Sin título)").to_string();
-            let start = item["start"]["dateTime"]
-                .as_str()
-                .or_else(|| item["start"]["date"].as_str())
-                .unwrap_or("");
-            let (day, time) = if start.len() >= 16 {
-                (start[..10].to_string(), start[11..16].to_string())
-            } else {
-                (start.to_string(), "Todo el día".to_string())
-            };
-            let start_ts = chrono::DateTime::parse_from_rfc3339(start)
-                .map(|dt| dt.timestamp())
-                .unwrap_or(0);
-            out.push(CalendarEventInfo {
-                id,
-                day,
-                time,
-                title,
-                color: "#3b82f6".to_string(),
-                start_ts,
-            });
+    for (cal_id, cal_color) in cal_ids.into_iter().take(12) {
+        let url = format!(
+            "https://www.googleapis.com/calendar/v3/calendars/{}/events?timeMin={}&maxResults=15&singleEvents=true&orderBy=startTime",
+            url_encode(&cal_id),
+            url_encode(&now)
+        );
+        let Ok(resp_raw) = client.get(&url).bearer_auth(access_token).send().await else {
+            continue;
+        };
+        let Ok(resp) = resp_raw.json::<Value>().await else {
+            continue;
+        };
+        if let Some(items) = resp["items"].as_array() {
+            for item in items {
+                let id = item["id"].as_str().unwrap_or("").to_string();
+                let title = item["summary"].as_str().unwrap_or("(Sin título)").to_string();
+                let start = item["start"]["dateTime"]
+                    .as_str()
+                    .or_else(|| item["start"]["date"].as_str())
+                    .unwrap_or("");
+                let (day, time) = if start.len() >= 16 {
+                    (start[..10].to_string(), start[11..16].to_string())
+                } else {
+                    (start.to_string(), "Todo el día".to_string())
+                };
+                let start_ts = chrono::DateTime::parse_from_rfc3339(start)
+                    .map(|dt| dt.timestamp())
+                    .unwrap_or(0);
+                out.push(CalendarEventInfo {
+                    id: format!("{cal_id}_{id}"),
+                    day,
+                    time,
+                    title,
+                    color: cal_color.clone(),
+                    start_ts,
+                });
+            }
         }
     }
+    out.sort_by_key(|e| if e.start_ts > 0 { e.start_ts } else { i64::MAX });
     Ok(out)
 }
 

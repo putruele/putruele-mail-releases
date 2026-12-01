@@ -971,6 +971,23 @@ fn set_taskbar_unread_badge(app: tauri::AppHandle, has_unread: bool) -> Result<(
     Ok(())
 }
 
+#[tauri::command]
+fn load_outbox() -> Result<Vec<models::OutboxItem>, String> {
+    db::load_outbox()
+}
+
+#[tauri::command]
+fn enqueue_outbox(item: models::OutboxItem) -> Result<Vec<models::OutboxItem>, String> {
+    db::enqueue_outbox(&item)?;
+    db::load_outbox()
+}
+
+#[tauri::command]
+fn remove_outbox(id: String) -> Result<Vec<models::OutboxItem>, String> {
+    db::remove_outbox(&id)?;
+    db::load_outbox()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1028,6 +1045,9 @@ pub fn run() {
             save_sticky_note,
             delete_sticky_note,
             import_sticky_notes,
+            load_outbox,
+            enqueue_outbox,
+            remove_outbox,
             open_google_chat_window,
             open_google_calendar_window,
             fetch_ics_events,

@@ -301,6 +301,24 @@ export async function setTaskbarUnreadBadge(hasUnread: boolean): Promise<void> {
   return invoke("set_taskbar_unread_badge", { hasUnread });
 }
 
+export interface OutboxItem {
+  id: string;
+  req: import("./types").SendEmailRequest;
+  created_at: number;
+}
+
+export async function loadOutbox(): Promise<OutboxItem[]> {
+  return invoke("load_outbox");
+}
+
+export async function enqueueOutbox(item: OutboxItem): Promise<OutboxItem[]> {
+  return invoke("enqueue_outbox", { item });
+}
+
+export async function removeOutbox(id: string): Promise<OutboxItem[]> {
+  return invoke("remove_outbox", { id });
+}
+
 
 
 

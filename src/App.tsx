@@ -19,6 +19,7 @@ import {
   deleteEmailsBatch,
   deleteGmailLabel,
   deleteStickyNote,
+  enqueueOutbox,
   fetchAttachmentData,
   fetchEmailDetail,
   fetchIcsEvents,
@@ -37,6 +38,7 @@ import {
   loadCachedFolder,
   loadContactGroups,
   loadLocalContacts,
+  loadOutbox,
   loadStickyNotes,
   moveEmailToLabel,
   openAttachmentWithOs,
@@ -46,6 +48,7 @@ import {
   prefetchAttachmentIfNeeded,
   prepareAttachmentDragFile,
   prepareEmailDragFile,
+  removeOutbox,
   renameGmailLabel,
   saveAttachmentToDownloads,
   saveAttachmentToPath,
@@ -63,6 +66,7 @@ import {
   syncLabels,
   testImap,
   testSmtp,
+  type OutboxItem,
 } from "./api";
 import type {
   AccountConfig,
@@ -84,7 +88,7 @@ import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.18";
+const APP_VERSION = "0.1.19";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -630,6 +634,23 @@ export default function App() {
   const [showNotes, setShowNotes] = useState<boolean>(false);
   const [stickyNotes, setStickyNotes] = useState<StickyNote[]>([]);
   const [showCalculator, setShowCalculator] = useState<boolean>(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
+    () => localStorage.getItem("pm_sidebar_collapsed") === "1"
+  );
+  const [calendarBeacon, setCalendarBeacon] = useState<{
+    id: string;
+    title: string;
+    whenTxt: string;
+  } | null>(null);
+  const [offlineMode, setOfflineMode] = useState<boolean>(
+    () => localStorage.getItem("pm_offline_mode") === "1"
+  );
+  const [offlinePrepPct, setOfflinePrepPct] = useState<number | null>(null);
+  const [offlinePrepStep, setOfflinePrepStep] = useState<string>("");
+  const [networkDown, setNetworkDown] = useState<boolean>(() =>
+    typeof navigator !== "undefined" ? !navigator.onLine : false
+  );
+  const [outboxItems, setOutboxItems] = useState<OutboxItem[]>([]);
   const [showAdvSearch, setShowAdvSearch] = useState(false);
   const [advFrom, setAdvFrom] = useState("");
   const [advTo, setAdvTo] = useState("");
@@ -1483,6 +1504,7 @@ export default function App() {
           if (diffMin >= -5 && diffMin <= 15 && !notifiedIcsRef.current.has(ev.uid)) {
             notifiedIcsRef.current.add(ev.uid);
             const whenTxt = diffMin <= 0 ? "Ahora" : `en ${diffMin} min`;
+            setCalendarBeacon({ id: ev.uid, title: ev.summary, whenTxt });
             playNewMailSound();
             sendNativeNotification(`📅 Evento (${whenTxt})`, ev.summary).catch(() => {});
             notify(`📅 Recordatorio (${whenTxt}): ${ev.summary}`);
@@ -1514,6 +1536,7 @@ export default function App() {
           if (diffMin >= -5 && diffMin <= 15 && !notifiedIcsRef.current.has(key)) {
             notifiedIcsRef.current.add(key);
             const whenTxt = diffMin <= 0 ? "Ahora" : `en ${diffMin} min`;
+            setCalendarBeacon({ id: key, title: ev.title, whenTxt });
             playNewMailSound();
             sendNativeNotification(`📅 Evento (${whenTxt})`, ev.title).catch(() => {});
             notify(`📅 Recordatorio (${whenTxt}): ${ev.title}`);
@@ -1530,6 +1553,54 @@ export default function App() {
       clearInterval(iv);
     };
   }, [config.oauth_access_token, config.oauth_refresh_token]);
+
+  async function flushOutboxQueue() {
+    if (!isTauri() || offlineMode || !navigator.onLine) return;
+    try {
+      const pending = await loadOutbox();
+      setOutboxItems(pending);
+      if (pending.length === 0) return;
+      let sentCount = 0;
+      for (const item of pending) {
+        try {
+          await sendEmail(item.req);
+          await removeOutbox(item.id);
+          sentCount++;
+        } catch {
+          break;
+        }
+      }
+      const remaining = await loadOutbox();
+      setOutboxItems(remaining);
+      if (sentCount > 0) {
+        notify(`✓ Se enviaron ${sentCount} correo(s) que estaban en Cola de Salida`);
+        handleSync();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  useEffect(() => {
+    if (isTauri()) {
+      loadOutbox().then(setOutboxItems).catch(() => {});
+    }
+    const onOnline = () => {
+      setNetworkDown(false);
+      if (!offlineMode) {
+        flushOutboxQueue();
+      }
+    };
+    const onOffline = () => {
+      setNetworkDown(true);
+    };
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, [offlineMode]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -1749,7 +1820,12 @@ export default function App() {
       // ignorar si aún no hay caché
     }
 
-    // 2. Sincronizar cabeceras rápidas desde IMAP en segundo plano
+    // 2. Si está en Modo Offline o sin internet, quedarse con la caché SQLite local
+    if (offlineMode || !navigator.onLine) {
+      return;
+    }
+
+    // 3. Sincronizar cabeceras rápidas desde IMAP en segundo plano
     const isFirstSetup = !localStorage.getItem("pm_initial_setup_done");
     if (isFirstSetup) {
       setInitialSyncState({ pct: 15, step: "Conectando con el servidor IMAP..." });
@@ -2534,6 +2610,100 @@ export default function App() {
     notify(`✓ Etiqueta "${clean}" creada en Gmail`);
   }
 
+  async function toggleOfflineMode() {
+    if (offlinePrepPct !== null) return;
+    if (offlineMode) {
+      setOfflineMode(false);
+      try { localStorage.removeItem("pm_offline_mode"); } catch {}
+      notify("🌐 En línea nuevamente. Sincronizando...");
+      if (navigator.onLine) {
+        await flushOutboxQueue();
+        handleSync();
+      }
+      return;
+    }
+
+    if (!navigator.onLine) {
+      setOfflineMode(true);
+      try { localStorage.setItem("pm_offline_mode", "1"); } catch {}
+      notify("✈️ Modo Offline activado (usando caché local)");
+      return;
+    }
+
+    // Preparar últimos 3 meses (90 días) para uso sin conexión
+    const cutoffSec = Math.floor(Date.now() / 1000) - 90 * 86400;
+    try {
+      setOfflinePrepPct(5);
+      setOfflinePrepStep("Sincronizando Recibidos (3 meses)...");
+      let inboxList: EmailRecord[] = [];
+      let sentList: EmailRecord[] = [];
+      if (isTauri()) {
+        inboxList = await syncFolder("inbox", 500);
+        setOfflinePrepPct(20);
+        setOfflinePrepStep("Sincronizando Enviados (3 meses)...");
+        sentList = await syncFolder("sent", 300);
+        setOfflinePrepPct(35);
+        setOfflinePrepStep("Actualizando etiquetas...");
+        try {
+          const syncedLabels = await syncLabels();
+          setLabels(syncedLabels);
+        } catch {
+          // continuar aunque falle etiquetas
+        }
+
+        const recentInbox = inboxList.filter((m) => (m.timestamp || 0) >= cutoffSec);
+        const recentSent = sentList.filter((m) => (m.timestamp || 0) >= cutoffSec);
+        const toFetchBodies: { folder: string; mail: EmailRecord }[] = [
+          ...recentInbox.map((mail) => ({ folder: "inbox", mail })),
+          ...recentSent.map((mail) => ({ folder: "sent", mail })),
+        ];
+        const missingBodies = toFetchBodies.filter(
+          (x) => !x.mail.body_html && !x.mail.body_text
+        );
+        const totalBodies = missingBodies.length || 1;
+        for (let i = 0; i < missingBodies.length; i++) {
+          const { folder, mail } = missingBodies[i];
+          setOfflinePrepPct(35 + Math.round(((i + 1) / totalBodies) * 40));
+          setOfflinePrepStep(`Descargando cuerpos (${i + 1}/${missingBodies.length})...`);
+          try {
+            await fetchEmailDetail(folder, mail.uid);
+          } catch {
+            // ignorar fallo individual
+          }
+        }
+
+        const withAtts = toFetchBodies.filter((x) => x.mail.attachments && x.mail.attachments.length > 0);
+        const totalAtts = withAtts.length || 1;
+        for (let i = 0; i < withAtts.length; i++) {
+          const { folder, mail } = withAtts[i];
+          setOfflinePrepPct(75 + Math.round(((i + 1) / totalAtts) * 23));
+          setOfflinePrepStep(`Descargando adjuntos (${i + 1}/${withAtts.length})...`);
+          for (const att of mail.attachments) {
+            try {
+              await fetchAttachmentData(folder, mail.uid, att.filename);
+            } catch {
+              // ignorar adjunto individual
+            }
+          }
+        }
+      }
+
+      setOfflinePrepPct(100);
+      setOfflinePrepStep("¡Listo para trabajar sin conexión!");
+      setOfflineMode(true);
+      try { localStorage.setItem("pm_offline_mode", "1"); } catch {}
+      notify("✈️ Modo Offline listo: últimos 3 meses guardados en tu PC");
+      setTimeout(() => {
+        setOfflinePrepPct(null);
+        setOfflinePrepStep("");
+      }, 1200);
+    } catch (e: any) {
+      setOfflinePrepPct(null);
+      setOfflinePrepStep("");
+      notify(`Error preparando Modo Offline: ${e}`);
+    }
+  }
+
   async function executePendingSend(req: {
     to: string;
     cc: string;
@@ -2543,6 +2713,20 @@ export default function App() {
     body_html?: string;
     attachments: { filename: string; content_base64: string; content_type: string }[];
   }) {
+    if (offlineMode || !navigator.onLine) {
+      const item: OutboxItem = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        req,
+        created_at: Math.floor(Date.now() / 1000),
+      };
+      if (isTauri()) {
+        await enqueueOutbox(item).catch(() => {});
+      }
+      setOutboxItems((prev) => [...prev, item]);
+      notify("📤 Sin conexión: correo guardado en Bandeja de Salida. Se enviará al reconectar.");
+      return;
+    }
+
     sendingRef.current = true;
     lastActivityRef.current = Date.now();
     setSending(true);
@@ -2555,7 +2739,24 @@ export default function App() {
       loadLocalContacts().then(setContacts).catch(() => {});
       notify("✓ Enviado por Allytech SMTP y guardado en [Gmail]/Enviados");
     } catch (e: any) {
-      notify(`Error enviando: ${e}`);
+      const msg = String(e || "");
+      const looksNetworkError =
+        !navigator.onLine ||
+        /network|timeout|dns|connection|timed out|failed to lookup|refused|unreachable|os error/i.test(msg);
+      if (looksNetworkError) {
+        const item: OutboxItem = {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          req,
+          created_at: Math.floor(Date.now() / 1000),
+        };
+        if (isTauri()) {
+          await enqueueOutbox(item).catch(() => {});
+        }
+        setOutboxItems((prev) => [...prev, item]);
+        notify("📤 Corte de red: correo guardado en Bandeja de Salida para reenvío automático.");
+      } else {
+        notify(`Error enviando: ${e}`);
+      }
     } finally {
       sendingRef.current = false;
       setSending(false);
@@ -3139,6 +3340,64 @@ export default function App() {
 
         {/* Status & Settings */}
         <div className="flex items-center gap-2 shrink-0">
+          {calendarBeacon && (
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-red-600 text-white text-xs font-bold shadow-lg ring-2 ring-amber-300/80 animate-pulse">
+              <span>🚨 📅</span>
+              <span className="max-w-[180px] truncate" title={`${calendarBeacon.title} (${calendarBeacon.whenTxt})`}>
+                {calendarBeacon.title} • {calendarBeacon.whenTxt}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCalendarBeacon(null)}
+                className="ml-1 px-1.5 py-0.5 rounded-full bg-white/20 hover:bg-white/30 text-[10px] font-extrabold transition"
+                title="Descartar aviso"
+              >
+                ✓ Entendido
+              </button>
+            </div>
+          )}
+
+          <div className="relative group">
+            <button
+              type="button"
+              onClick={toggleOfflineMode}
+              disabled={offlinePrepPct !== null}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition shadow-sm border ${
+                offlinePrepPct !== null
+                  ? "bg-sky-500/20 border-sky-400 text-sky-400 animate-pulse"
+                  : offlineMode
+                  ? "bg-gradient-to-r from-amber-500 to-orange-600 text-white border-amber-300 shadow-md ring-2 ring-amber-400/50"
+                  : networkDown
+                  ? "bg-red-500/20 border-red-400 text-red-400"
+                  : "bg-[var(--card)] border-[var(--border)] hover:border-[var(--primary)] text-[var(--foreground)]"
+              }`}
+            >
+              <span>{offlinePrepPct !== null ? "⏳" : offlineMode ? "✈️" : networkDown ? "⚠️" : "🌐"}</span>
+              <span>
+                {offlinePrepPct !== null
+                  ? `Preparando ${offlinePrepPct}%`
+                  : offlineMode
+                  ? "MODO OFFLINE"
+                  : networkDown
+                  ? "Sin red"
+                  : "En línea"}
+              </span>
+              {outboxItems.length > 0 && (
+                <span
+                  className="px-1.5 py-0.2 rounded-full bg-white/25 text-[10px] font-extrabold"
+                  title={`${outboxItems.length} correo(s) en Bandeja de Salida esperando reconexión`}
+                >
+                  📤 {outboxItems.length}
+                </span>
+              )}
+            </button>
+            <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute right-0 top-full mt-2 z-50 w-72 px-3 py-2 rounded-xl bg-slate-900/95 text-slate-100 border border-slate-700 text-[11px] leading-snug shadow-xl">
+              {offlinePrepPct !== null
+                ? offlinePrepStep || "Preparando caché local de 3 meses..."
+                : "Modo Offline: prepara los últimos 3 meses en tu PC para trabajar sin internet. Lo que envíes saldrá al reconectar."}
+            </div>
+          </div>
+
           <button
             onClick={() => { setSettingsTab("smtp"); setShowSettings(true); }}
             className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--card)] border border-[var(--border)] text-xs"
@@ -3180,6 +3439,8 @@ export default function App() {
             className={`relative flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition shadow-md ${
               showNotes
                 ? "bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 ring-2 ring-amber-300/60"
+                : ["outlook-blue", "agro-green", "warm-sand", "azul-ejecutivo"].includes(activeTheme)
+                ? "bg-amber-100 border border-amber-500/70 text-amber-900 hover:bg-amber-200"
                 : "bg-gradient-to-r from-amber-500/20 to-orange-500/20 border border-amber-400/50 text-amber-300 hover:from-amber-400/30 hover:to-orange-400/30 hover:border-amber-300"
             }`}
           >
@@ -3317,24 +3578,42 @@ export default function App() {
       {/* BODY */}
       <div className="flex-1 flex min-h-0 px-2 pb-2 gap-2 overflow-hidden">
         {/* SIDEBAR */}
-        <aside className="w-56 shrink-0 flex flex-col gap-3 py-1 pr-1 overflow-y-auto">
+        <aside className={`relative shrink-0 flex flex-col py-1 transition-all duration-200 ${sidebarCollapsed ? "w-16 pr-0.5" : "w-56 pr-1"}`}>
+          <button
+            type="button"
+            onClick={() => {
+              setSidebarCollapsed((v) => {
+                const next = !v;
+                try { localStorage.setItem("pm_sidebar_collapsed", next ? "1" : "0"); } catch {}
+                return next;
+              });
+            }}
+            title={sidebarCollapsed ? "Expandir menú lateral" : "Contraer menú lateral (solo iconos)"}
+            className="absolute -right-2.5 top-5 z-30 w-5 h-10 rounded-full bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)] hover:bg-[var(--secondary)] text-[var(--foreground)] shadow-md flex items-center justify-center text-xs font-bold transition cursor-pointer"
+          >
+            {sidebarCollapsed ? "›" : "‹"}
+          </button>
+
+          <div className="flex-1 flex flex-col gap-3 overflow-y-auto overflow-x-hidden">
           <div className="px-1 space-y-1.5 relative z-10">
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--card)] border border-[var(--border)] text-xs">
+            <div className={`grid gap-1 p-1 rounded-xl bg-[var(--card)] border border-[var(--border)] text-xs ${sidebarCollapsed ? "grid-cols-1" : "grid-cols-2"}`}>
               <button
                 type="button"
                 onClick={() => setAppTab("mail")}
-                className={`py-1.5 px-2 rounded-lg font-semibold transition cursor-pointer ${
+                title="Correo"
+                className={`py-1.5 px-2 rounded-lg font-semibold transition cursor-pointer flex items-center justify-center ${
                   appTab === "mail"
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)] shadow"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 }`}
               >
-                📧 Correo
+                {sidebarCollapsed ? "📧" : "📧 Correo"}
               </button>
               <button
                 type="button"
                 onClick={() => setAppTab("chat")}
-                className={`py-1.5 px-2 rounded-lg font-semibold transition flex items-center justify-center gap-1 cursor-pointer ${
+                title="Chat"
+                className={`py-1.5 px-2 rounded-lg font-semibold transition flex items-center justify-center gap-1 cursor-pointer relative ${
                   appTab === "chat"
                     ? "bg-emerald-600 text-white shadow"
                     : chatUnreadCount > 0
@@ -3342,7 +3621,7 @@ export default function App() {
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 }`}
               >
-                <span>💬 Chat</span>
+                <span>{sidebarCollapsed ? "💬" : "💬 Chat"}</span>
                 {chatUnreadCount > 0 && (
                   <span className="px-1.5 py-0.2 rounded-full bg-red-500 text-white text-[10px] font-bold shadow">
                     {chatUnreadCount}
@@ -3357,13 +3636,14 @@ export default function App() {
                   e.stopPropagation();
                   openNewCompose();
                 }}
-                className="group flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold text-sm shadow-md cursor-pointer hover:brightness-110 active:scale-[0.98] transition"
+                title="Redactar nuevo correo"
+                className={`group flex-1 inline-flex items-center justify-center gap-2 ${sidebarCollapsed ? "px-2 py-2.5" : "px-4 py-2.5"} rounded-2xl bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold text-sm shadow-md cursor-pointer hover:brightness-110 active:scale-[0.98] transition`}
               >
                 <span className="relative inline-flex items-center">
                   <span className="anim-pencil inline-block">✏️</span>
                   <span className="anim-line absolute -bottom-0.5 left-0 h-[2px] bg-current/80 rounded-full w-0" />
                 </span>
-                <span>Redactar</span>
+                {!sidebarCollapsed && <span>Redactar</span>}
               </button>
             </div>
           </div>
@@ -3383,6 +3663,7 @@ export default function App() {
               return (
               <button
                 key={f.id}
+                title={badgeCount > 0 ? `${f.name} (${badgeCount})` : f.name}
                 onClick={() => { setCurrentFolder(f.id); setCurrentLabel(null); setReadingFull(false); setCurrentPage(0); if (isTauri()) handleSync(f.id); }}
                 onDragOver={(e) => {
                   if (f.id !== "drafts") e.preventDefault();
@@ -3403,7 +3684,7 @@ export default function App() {
                     handleMoveToLabel(uid, f.id);
                   }
                 }}
-                className={`w-full flex items-center gap-3 px-4 py-2 rounded-full transition ${
+                className={`relative w-full flex items-center ${sidebarCollapsed ? "justify-center px-2 py-2" : "gap-3 px-4 py-2"} rounded-full transition ${
                   !currentLabel && currentFolder === f.id
                     ? isSpamFlare
                       ? "bg-red-500/20 text-red-400 font-semibold border border-red-500/40"
@@ -3413,19 +3694,21 @@ export default function App() {
                     : "hover:bg-[var(--secondary)] text-[var(--muted-foreground)]"
                 }`}
               >
-                <span>{f.icon}</span>
-                <span className="flex-1 text-left truncate flex items-center gap-2">
-                  <span>{f.name}</span>
-                  {isSpamFlare && (
-                    <span className="relative flex h-2.5 w-2.5 shrink-0" title="Hay correos en Spam">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-orange-400 opacity-85" />
-                      <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.9)]" />
-                    </span>
-                  )}
-                </span>
+                <span className="text-sm">{f.icon}</span>
+                {!sidebarCollapsed && (
+                  <span className="flex-1 text-left truncate flex items-center gap-2">
+                    <span>{f.name}</span>
+                    {isSpamFlare && (
+                      <span className="relative flex h-2.5 w-2.5 shrink-0" title="Hay correos en Spam">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-orange-400 opacity-85" />
+                        <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.9)]" />
+                      </span>
+                    )}
+                  </span>
+                )}
                 {badgeCount > 0 && (
                   <span
-                    className={`ml-auto text-[11px] font-bold px-1.5 py-0.5 rounded-full ${
+                    className={`${sidebarCollapsed ? "absolute -top-0.5 right-1 text-[9px] px-1 py-0" : "ml-auto text-[11px] px-1.5 py-0.5"} font-bold rounded-full ${
                       isSpamFlare
                         ? "bg-red-500 text-white shadow-sm animate-pulse"
                         : "bg-[var(--primary)]/20 text-[var(--primary)]"
@@ -3440,8 +3723,8 @@ export default function App() {
           </nav>
 
           <div className="pt-2">
-            <div className="flex items-center justify-between px-3 mb-1.5">
-              <span className="text-sm font-medium">Etiquetas</span>
+            <div className={`flex items-center ${sidebarCollapsed ? "justify-center px-1" : "justify-between px-3"} mb-1.5`}>
+              {!sidebarCollapsed && <span className="text-sm font-medium">Etiquetas</span>}
               <button
                 onClick={() => setShowNewLabel(true)}
                 className="p-1 rounded-full hover:bg-[var(--secondary)] text-sm font-bold"
@@ -3467,6 +3750,7 @@ export default function App() {
                   return (
                     <div key={l.id} className="relative group">
                       <div
+                        title={l.name}
                         onClick={() => { setCurrentLabel(l.id); setReadingFull(false); setCurrentPage(0); if (isTauri()) handleSync(l.id); }}
                         onDragOver={(e) => e.preventDefault()}
                         onDrop={(e) => {
@@ -3474,27 +3758,29 @@ export default function App() {
                           const uid = Number(e.dataTransfer.getData("text/plain"));
                           if (uid) handleMoveToLabel(uid, l.id);
                         }}
-                        className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-full transition cursor-pointer ${
+                        className={`w-full flex items-center ${sidebarCollapsed ? "justify-center px-2 py-2" : "gap-2.5 px-3 py-1.5"} rounded-full transition cursor-pointer ${
                           currentLabel === l.id ? "bg-[var(--primary)]/20 font-semibold" : "hover:bg-[var(--secondary)]"
                         }`}
                       >
                         <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: dotColor }} />
-                        <span className="truncate flex-1 text-left">{l.name}</span>
-                        {(unreadCounts[l.id] || 0) > 0 && (
+                        {!sidebarCollapsed && <span className="truncate flex-1 text-left">{l.name}</span>}
+                        {!sidebarCollapsed && (unreadCounts[l.id] || 0) > 0 && (
                           <span className="text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-[var(--primary)]/20 text-[var(--primary)]">
                             {unreadCounts[l.id]}
                           </span>
                         )}
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setLabelMenuId(labelMenuId === l.id ? null : l.id);
-                          }}
-                          className="opacity-0 group-hover:opacity-100 px-1 rounded hover:bg-[var(--background)] text-[var(--muted-foreground)] font-bold"
-                          title="Opciones de etiqueta"
-                        >
-                          ⋮
-                        </button>
+                        {!sidebarCollapsed && (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setLabelMenuId(labelMenuId === l.id ? null : l.id);
+                            }}
+                            className="opacity-0 group-hover:opacity-100 px-1 rounded hover:bg-[var(--background)] text-[var(--muted-foreground)] font-bold"
+                            title="Opciones de etiqueta"
+                          >
+                            ⋮
+                          </button>
+                        )}
                       </div>
                       {labelMenuId === l.id && (
                         <div
@@ -3625,6 +3911,17 @@ export default function App() {
             const limitGb = gmailQuota.limit_kb / (1024 * 1024);
             const freeGb = Math.max(0, limitGb - usedGb);
             const pct = Math.min(100, Math.round((gmailQuota.used_kb / gmailQuota.limit_kb) * 100));
+            if (sidebarCollapsed) {
+              return (
+                <div
+                  className="mt-auto mx-1 p-1.5 rounded-xl bg-[var(--card)] border border-[var(--border)] text-[10px] text-center"
+                  title={`Espacio Gmail: ${pct}% usado (${freeGb.toFixed(1)} GB libre)`}
+                >
+                  <div>☁️</div>
+                  <div className="font-mono font-bold">{pct}%</div>
+                </div>
+              );
+            }
             return (
               <div className="mt-auto mx-1 p-2.5 rounded-xl bg-[var(--card)] border border-[var(--border)] text-[11px] space-y-1.5">
                 <div className="flex items-center justify-between gap-1">
@@ -3645,6 +3942,7 @@ export default function App() {
               </div>
             );
           })()}
+          </div>
         </aside>
 
         {/* PUTRUELE CHAT (KEEP MOUNTED FOR LIVE NOTIFICATIONS) */}
@@ -4812,7 +5110,21 @@ export default function App() {
 
         {/* RIGHT VERTICAL RAIL */}
         <aside className="w-11 shrink-0 flex flex-col items-center py-2 gap-3">
-          <button onClick={() => openSideApp("calendar")} className="w-9 h-9 rounded-full hover:bg-[var(--secondary)] flex items-center justify-center" title="Google Calendar">📅</button>
+          <button
+            onClick={() => openSideApp("calendar")}
+            className={`relative w-9 h-9 rounded-full hover:bg-[var(--secondary)] flex items-center justify-center ${
+              calendarBeacon ? "ring-2 ring-red-500/80 bg-red-500/15" : ""
+            }`}
+            title={calendarBeacon ? `¡Evento próximo!: ${calendarBeacon.title} (${calendarBeacon.whenTxt})` : "Google Calendar"}
+          >
+            <span>📅</span>
+            {calendarBeacon && (
+              <span className="absolute -top-0.5 -right-0.5 flex h-3 w-3">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-orange-400 opacity-90" />
+                <span className="relative inline-flex rounded-full h-3 w-3 bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.95)]" />
+              </span>
+            )}
+          </button>
           <button onClick={() => openSideApp("contacts")} className="w-9 h-9 rounded-full hover:bg-[var(--secondary)] flex items-center justify-center" title="Contactos de Google">👤</button>
           <button onClick={() => openSideApp("tasks")} className="w-9 h-9 rounded-full hover:bg-[var(--secondary)] flex items-center justify-center" title="Google Tasks">✓</button>
           <button

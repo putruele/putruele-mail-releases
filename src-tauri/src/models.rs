@@ -273,3 +273,10 @@ pub struct StickyNote {
     pub pinned: bool,
     pub updated_at: i64,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutboxItem {
+    pub id: String,
+    pub req: SendEmailRequest,
+    pub created_at: i64,
+}

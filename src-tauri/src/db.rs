@@ -50,6 +50,11 @@ pub fn init_db() -> Result<Connection, String> {
             pinned INTEGER NOT NULL DEFAULT 0,
             updated_at INTEGER NOT NULL DEFAULT 0
         );
+        CREATE TABLE IF NOT EXISTS outbox (
+            id TEXT PRIMARY KEY,
+            req_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL DEFAULT 0
+        );
         ",
     )
     .map_err(|e| format!("Error creando tablas SQLite: {e}"))?;
@@ -465,6 +470,48 @@ pub fn import_sticky_notes(notes: &[crate::models::StickyNote]) -> Result<(), St
     }
     tx.commit().map_err(|e| e.to_string())?;
     mirror_notes_backup(&conn);
+    Ok(())
+}
+
+pub fn load_outbox() -> Result<Vec<crate::models::OutboxItem>, String> {
+    let conn = init_db()?;
+    let mut stmt = conn
+        .prepare("SELECT id, req_json, created_at FROM outbox ORDER BY created_at ASC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| {
+            let id: String = row.get(0)?;
+            let req_json: String = row.get(1)?;
+            let created_at: i64 = row.get(2)?;
+            Ok((id, req_json, created_at))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows {
+        if let Ok((id, req_json, created_at)) = r {
+            if let Ok(req) = serde_json::from_str(&req_json) {
+                out.push(crate::models::OutboxItem { id, req, created_at });
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn enqueue_outbox(item: &crate::models::OutboxItem) -> Result<(), String> {
+    let conn = init_db()?;
+    let json = serde_json::to_string(&item.req).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT OR REPLACE INTO outbox (id, req_json, created_at) VALUES (?1, ?2, ?3)",
+        params![item.id, json, item.created_at],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn remove_outbox(id: &str) -> Result<(), String> {
+    let conn = init_db()?;
+    conn.execute("DELETE FROM outbox WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
