@@ -6,7 +6,7 @@ import { save as saveFileDialog, confirm as confirmDialog } from "@tauri-apps/pl
 import { check as checkAppUpdate } from "@tauri-apps/plugin-updater";
 import { relaunch as relaunchApp } from "@tauri-apps/plugin-process";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
-import { Trash2, StickyNote as StickyIcon, Calculator } from "lucide-react";
+import { Trash2, StickyNote as StickyIcon } from "lucide-react";
 import {
   addLocalContact,
   archiveEmail,
@@ -83,7 +83,7 @@ import { MailRulesSettings } from "./components/MailRulesSettings";
 import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
 
-const APP_VERSION = "0.1.16";
+const APP_VERSION = "0.1.17";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -3323,40 +3323,7 @@ export default function App() {
               >
                 ✏️ <span>Redactar</span>
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (isTauri()) {
-                    localStorage.setItem("pm_gchat_enabled", "1");
-                    openGoogleChatWindow(false).catch((e) => notify(`Error abriendo Google Chat: ${e}`));
-                  } else {
-                    window.open("https://chat.google.com", "_blank");
-                  }
-                }}
-                title="Abrir Google Chat (ventana integrada)"
-                className="px-2.5 py-2.5 rounded-2xl bg-[var(--card)] border border-[var(--border)] hover:border-emerald-500 text-xs font-semibold cursor-pointer transition inline-flex items-center gap-1.5"
-              >
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none">
-                  <path d="M4 5.5A2.5 2.5 0 016.5 3h11A2.5 2.5 0 0120 5.5v7.5a2.5 2.5 0 01-2.5 2.5H8l-4 4V5.5z" fill="#00AC47" />
-                  <path d="M5.5 7.5A2 2 0 017.5 5.5h9a2 2 0 012 2v5a2 2 0 01-2 2h-9a2 2 0 01-2-2v-5z" fill="#38BDF8" opacity="0.35" />
-                  <path d="M9 10.2c.7 1.3 1.8 2 3 2s2.3-.7 3-2" stroke="#ffffff" strokeWidth="1.9" strokeLinecap="round" />
-                </svg>
-                <span>GChat</span>
-              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowCalculator((v) => !v)}
-              title="Abrir Calculadora 3D Casio fx-90s (flotante)"
-              className={`w-full flex items-center justify-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold transition cursor-pointer ${
-                showCalculator
-                  ? "bg-sky-500/20 border-sky-400 text-sky-300 shadow"
-                  : "bg-[var(--card)] border-[var(--border)] text-[var(--muted-foreground)] hover:border-sky-400/60 hover:text-[var(--foreground)]"
-              }`}
-            >
-              <Calculator className="w-3.5 h-3.5" />
-              <span>Calculadora Casio</span>
-            </button>
           </div>
 
           <nav className="space-y-0.5 text-xs">
@@ -4806,6 +4773,46 @@ export default function App() {
           <button onClick={() => openSideApp("calendar")} className="w-9 h-9 rounded-full hover:bg-[var(--secondary)] flex items-center justify-center" title="Google Calendar">📅</button>
           <button onClick={() => openSideApp("contacts")} className="w-9 h-9 rounded-full hover:bg-[var(--secondary)] flex items-center justify-center" title="Contactos de Google">👤</button>
           <button onClick={() => openSideApp("tasks")} className="w-9 h-9 rounded-full hover:bg-[var(--secondary)] flex items-center justify-center" title="Google Tasks">✓</button>
+          <button
+            type="button"
+            onClick={() => {
+              if (isTauri()) {
+                localStorage.setItem("pm_gchat_enabled", "1");
+                openGoogleChatWindow(false).catch((e) => notify(`Error abriendo Google Chat: ${e}`));
+              } else {
+                window.open("https://chat.google.com", "_blank");
+              }
+            }}
+            className="w-9 h-9 rounded-full hover:bg-[var(--secondary)] flex items-center justify-center transition"
+            title="Google Chat (ventana integrada)"
+          >
+            <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none">
+              <path d="M4 5.5A2.5 2.5 0 016.5 3h11A2.5 2.5 0 0120 5.5v7.5a2.5 2.5 0 01-2.5 2.5H8l-4 4V5.5z" fill="#00AC47" />
+              <path d="M5.5 7.5A2 2 0 017.5 5.5h9a2 2 0 012 2v5a2 2 0 01-2 2h-9a2 2 0 01-2-2v-5z" fill="#38BDF8" opacity="0.35" />
+              <path d="M9 10.2c.7 1.3 1.8 2 3 2s2.3-.7 3-2" stroke="#ffffff" strokeWidth="1.9" strokeLinecap="round" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowCalculator((v) => !v)}
+            className={`w-9 h-9 rounded-full flex items-center justify-center transition ${
+              showCalculator ? "bg-sky-500/20 ring-1 ring-sky-400" : "hover:bg-[var(--secondary)]"
+            }`}
+            title="Calculadora 3D Casio fx-90s"
+          >
+            <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none">
+              <rect x="4" y="2" width="16" height="20" rx="3" fill="#232830" stroke="#64748b" strokeWidth="1.5" />
+              <rect x="6.5" y="4.5" width="11" height="4" rx="1" fill="#a1b18a" />
+              <rect x="6.5" y="10.5" width="2.5" height="2.2" rx="0.5" fill="#f97316" />
+              <rect x="10.75" y="10.5" width="2.5" height="2.2" rx="0.5" fill="#94a3b8" />
+              <rect x="15" y="10.5" width="2.5" height="2.2" rx="0.5" fill="#0ea5e9" />
+              <rect x="6.5" y="14" width="2.5" height="2.2" rx="0.5" fill="#94a3b8" />
+              <rect x="10.75" y="14" width="2.5" height="2.2" rx="0.5" fill="#94a3b8" />
+              <rect x="15" y="14" width="2.5" height="2.2" rx="0.5" fill="#0ea5e9" />
+              <rect x="6.5" y="17.5" width="6.75" height="2.2" rx="0.5" fill="#94a3b8" />
+              <rect x="15" y="17.5" width="2.5" height="2.2" rx="0.5" fill="#10b981" />
+            </svg>
+          </button>
         </aside>
       </div>
 
