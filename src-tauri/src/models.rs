@@ -261,3 +261,13 @@ pub struct IncrementalSyncResult {
     pub updated_flags: Vec<EmailFlagState>,
     pub removed_uids: Vec<u32>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StickyNote {
+    pub id: String,
+    pub title: String,
+    pub content: String,
+    pub color: String,
+    pub pinned: bool,
+    pub updated_at: i64,
+}

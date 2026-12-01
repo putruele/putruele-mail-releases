@@ -726,6 +726,29 @@ fn delete_contact_group(id: String) -> Result<Vec<models::ContactGroupInfo>, Str
 }
 
 #[tauri::command]
+fn load_sticky_notes() -> Result<Vec<models::StickyNote>, String> {
+    db::load_sticky_notes()
+}
+
+#[tauri::command]
+fn save_sticky_note(note: models::StickyNote) -> Result<Vec<models::StickyNote>, String> {
+    db::save_sticky_note(&note)?;
+    db::load_sticky_notes()
+}
+
+#[tauri::command]
+fn delete_sticky_note(id: String) -> Result<Vec<models::StickyNote>, String> {
+    db::delete_sticky_note(&id)?;
+    db::load_sticky_notes()
+}
+
+#[tauri::command]
+fn import_sticky_notes(notes: Vec<models::StickyNote>) -> Result<Vec<models::StickyNote>, String> {
+    db::import_sticky_notes(&notes)?;
+    db::load_sticky_notes()
+}
+
+#[tauri::command]
 async fn open_google_chat_window(app: tauri::AppHandle, hidden: Option<bool>) -> Result<(), String> {
     use tauri::Manager;
     let start_hidden = hidden.unwrap_or(false);
@@ -955,6 +978,10 @@ pub fn run() {
             load_contact_groups,
             save_contact_group,
             delete_contact_group,
+            load_sticky_notes,
+            save_sticky_note,
+            delete_sticky_note,
+            import_sticky_notes,
             open_google_chat_window,
             open_google_calendar_window,
             fetch_ics_events,

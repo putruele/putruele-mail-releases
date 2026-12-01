@@ -275,6 +275,28 @@ export async function openGoogleCalendarWindow(): Promise<void> {
   return invoke("open_google_calendar_window");
 }
 
+export async function loadStickyNotes(): Promise<import("./types").StickyNote[]> {
+  return invoke("load_sticky_notes");
+}
+
+export async function saveStickyNote(
+  note: import("./types").StickyNote
+): Promise<import("./types").StickyNote[]> {
+  return invoke("save_sticky_note", { note });
+}
+
+export async function deleteStickyNote(
+  id: string
+): Promise<import("./types").StickyNote[]> {
+  return invoke("delete_sticky_note", { id });
+}
+
+export async function importStickyNotes(
+  notes: import("./types").StickyNote[]
+): Promise<import("./types").StickyNote[]> {
+  return invoke("import_sticky_notes", { notes });
+}
+
 
 
 

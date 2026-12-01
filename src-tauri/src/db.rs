@@ -42,6 +42,14 @@ pub fn init_db() -> Result<Connection, String> {
             emails_json TEXT NOT NULL DEFAULT '[]',
             source TEXT NOT NULL DEFAULT 'local'
         );
+        CREATE TABLE IF NOT EXISTS sticky_notes (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL DEFAULT '',
+            content TEXT NOT NULL DEFAULT '',
+            color TEXT NOT NULL DEFAULT 'amber',
+            pinned INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL DEFAULT 0
+        );
         ",
     )
     .map_err(|e| format!("Error creando tablas SQLite: {e}"))?;
@@ -361,6 +369,103 @@ pub fn save_cached_attachment(
     if let Ok(json) = serde_json::to_string(data) {
         let _ = std::fs::write(path, json);
     }
+}
+
+fn notes_backup_path() -> PathBuf {
+    let mut dir = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+    dir.push("PutrueleMail");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.push("notes_backup.json");
+    dir
+}
+
+fn mirror_notes_backup(conn: &Connection) {
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT id, title, content, color, pinned, updated_at FROM sticky_notes ORDER BY pinned DESC, updated_at DESC",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |row| {
+            Ok(crate::models::StickyNote {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                content: row.get(2)?,
+                color: row.get(3)?,
+                pinned: row.get::<_, i64>(4)? != 0,
+                updated_at: row.get(5)?,
+            })
+        }) {
+            let mut list = Vec::new();
+            for r in rows {
+                if let Ok(n) = r {
+                    list.push(n);
+                }
+            }
+            if let Ok(json) = serde_json::to_string_pretty(&list) {
+                let _ = std::fs::write(notes_backup_path(), json);
+            }
+        }
+    }
+}
+
+pub fn load_sticky_notes() -> Result<Vec<crate::models::StickyNote>, String> {
+    let conn = init_db()?;
+    let mut stmt = conn
+        .prepare("SELECT id, title, content, color, pinned, updated_at FROM sticky_notes ORDER BY pinned DESC, updated_at DESC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(crate::models::StickyNote {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                content: row.get(2)?,
+                color: row.get(3)?,
+                pinned: row.get::<_, i64>(4)? != 0,
+                updated_at: row.get(5)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows {
+        if let Ok(n) = r {
+            out.push(n);
+        }
+    }
+    Ok(out)
+}
+
+pub fn save_sticky_note(note: &crate::models::StickyNote) -> Result<(), String> {
+    let conn = init_db()?;
+    conn.execute(
+        "INSERT INTO sticky_notes (id, title, content, color, pinned, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(id) DO UPDATE SET title = excluded.title, content = excluded.content, color = excluded.color, pinned = excluded.pinned, updated_at = excluded.updated_at",
+        params![note.id, note.title, note.content, note.color, if note.pinned { 1 } else { 0 }, note.updated_at],
+    )
+    .map_err(|e| e.to_string())?;
+    mirror_notes_backup(&conn);
+    Ok(())
+}
+
+pub fn delete_sticky_note(id: &str) -> Result<(), String> {
+    let conn = init_db()?;
+    conn.execute("DELETE FROM sticky_notes WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    mirror_notes_backup(&conn);
+    Ok(())
+}
+
+pub fn import_sticky_notes(notes: &[crate::models::StickyNote]) -> Result<(), String> {
+    let mut conn = init_db()?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for note in notes {
+        tx.execute(
+            "INSERT INTO sticky_notes (id, title, content, color, pinned, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET title = excluded.title, content = excluded.content, color = excluded.color, pinned = excluded.pinned, updated_at = excluded.updated_at",
+            params![note.id, note.title, note.content, note.color, if note.pinned { 1 } else { 0 }, note.updated_at],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    mirror_notes_backup(&conn);
+    Ok(())
 }
 
 

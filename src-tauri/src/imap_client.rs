@@ -98,7 +98,7 @@ pub fn resolve_imap_folder(session: &mut ImapSession, folder: &str) -> Result<St
                 "sent" => attrs.iter().any(|a| a.contains("sent")) || lower.ends_with("enviados") || lower.ends_with("sent mail") || lower == "sent",
                 "drafts" => attrs.iter().any(|a| a.contains("drafts")) || lower.ends_with("borradores") || lower.ends_with("drafts"),
                 "trash" => attrs.iter().any(|a| a.contains("trash")) || lower.ends_with("papelera") || lower.ends_with("trash"),
-                "archived" => attrs.iter().any(|a| a.contains("all")) || lower.ends_with("todos") || lower.ends_with("all mail") || lower.ends_with("todos los mensajes"),
+                "archived" => lower == "archivados" || attrs.iter().any(|a| a.contains("all")) || lower.ends_with("todos") || lower.ends_with("all mail") || lower.ends_with("todos los mensajes"),
                 "starred" => attrs.iter().any(|a| a.contains("flagged")) || lower.ends_with("destacados") || lower.ends_with("starred"),
                 "spam" => attrs.iter().any(|a| a.contains("junk") || a.contains("spam")) || lower.ends_with("spam") || lower.ends_with("junk") || lower.ends_with("correo no deseado") || lower.ends_with("correo electrónico no deseado"),
                 _ => false,
@@ -250,14 +250,24 @@ pub fn archive_emails_batch(cfg: &AccountConfig, source_folder: &str, uids: &[u3
     }
     let mut session = connect_imap(cfg)?;
     let resolved = resolve_imap_folder(&mut session, source_folder)?;
+    let archive_target = match resolve_imap_folder(&mut session, "Archivados") {
+        Ok(f) if f.eq_ignore_ascii_case("Archivados") => f,
+        _ => {
+            let _ = session.create("Archivados");
+            "Archivados".to_string()
+        }
+    };
     session
         .select(&resolved)
         .map_err(|e| format!("Error seleccionando '{resolved}': {e}"))?;
     let uid_list = uids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
-    session
-        .uid_store(&uid_list, "+FLAGS (\\Deleted)")
-        .map_err(|e| format!("Error archivando correo(s): {e}"))?;
-    session.expunge().map_err(|e| e.to_string())?;
+    if !resolved.eq_ignore_ascii_case(&archive_target) {
+        let _ = session.uid_copy(&uid_list, &archive_target);
+        session
+            .uid_store(&uid_list, "+FLAGS (\\Deleted)")
+            .map_err(|e| format!("Error archivando correo(s): {e}"))?;
+        session.expunge().map_err(|e| e.to_string())?;
+    }
     let _ = session.logout();
     Ok(())
 }

@@ -180,3 +180,12 @@ export interface IncrementalSyncResult {
   updated_flags: { uid: number; unread: boolean; starred: boolean }[];
   removed_uids: number[];
 }
+
+export interface StickyNote {
+  id: string;
+  title: string;
+  content: string;
+  color: "amber" | "sky" | "emerald" | "rose" | "violet" | string;
+  pinned: boolean;
+  updated_at: number;
+}

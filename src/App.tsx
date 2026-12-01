@@ -6,6 +6,7 @@ import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { check as checkAppUpdate } from "@tauri-apps/plugin-updater";
 import { relaunch as relaunchApp } from "@tauri-apps/plugin-process";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
+import { Trash2, StickyNote as StickyIcon } from "lucide-react";
 import {
   addLocalContact,
   archiveEmail,
@@ -17,6 +18,7 @@ import {
   deleteEmail,
   deleteEmailsBatch,
   deleteGmailLabel,
+  deleteStickyNote,
   fetchAttachmentData,
   fetchEmailDetail,
   fetchIcsEvents,
@@ -30,10 +32,12 @@ import {
   googleOauthLogin,
   importContactsBackup,
   importContactsFromSent,
+  importStickyNotes,
   isTauri,
   loadCachedFolder,
   loadContactGroups,
   loadLocalContacts,
+  loadStickyNotes,
   moveEmailToLabel,
   openAttachmentWithOs,
   openGoogleCalendarWindow,
@@ -47,6 +51,7 @@ import {
   saveAttachmentToPath,
   saveConfig,
   saveContactGroup,
+  saveStickyNote,
   searchCachedAttachments,
   sendEmail,
   sendNativeNotification,
@@ -68,13 +73,15 @@ import type {
   LabelInfo,
   MailRule,
   QuotaInfo,
+  StickyNote,
   TaskItemInfo,
 } from "./types";
 import { PutrueleChat, SUPABASE_CHAT_SQL } from "./components/PutrueleChat";
 import { SignatureSettings } from "./components/SignatureSettings";
 import { MailRulesSettings } from "./components/MailRulesSettings";
+import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 
-const APP_VERSION = "0.1.12";
+const APP_VERSION = "0.1.13";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -580,6 +587,8 @@ export default function App() {
   const [attMatchedUids, setAttMatchedUids] = useState<Set<number>>(new Set());
   const [searchingAttachments, setSearchingAttachments] = useState<boolean>(false);
   const [oauthExpiredBanner, setOauthExpiredBanner] = useState<boolean>(false);
+  const [showNotes, setShowNotes] = useState<boolean>(false);
+  const [stickyNotes, setStickyNotes] = useState<StickyNote[]>([]);
   const [showAdvSearch, setShowAdvSearch] = useState(false);
   const [advFrom, setAdvFrom] = useState("");
   const [advTo, setAdvTo] = useState("");
@@ -1390,6 +1399,7 @@ export default function App() {
         const localC = await loadLocalContacts();
         if (localC.length > 0) setContacts(localC);
         loadContactGroups().then(setContactGroups).catch(() => {});
+        loadStickyNotes().then(setStickyNotes).catch(() => {});
         const cfg = await getConfig();
         setConfig(cfg);
         if (cfg.gmail_email) {
@@ -2503,6 +2513,10 @@ export default function App() {
 
   async function handleSend() {
     if (!composeTo.trim()) return notify("Ingresá un destinatario");
+    if (!composeSubject.trim()) {
+      const ok = window.confirm("⚠️ El correo no tiene asunto.\n\n¿Querés enviarlo igual?");
+      if (!ok) return;
+    }
     const allRecipients = `${composeTo};${composeCc};${composeBcc}`
       .split(/[;,\s]+/)
       .map((s) => s.trim())
@@ -3068,6 +3082,23 @@ export default function App() {
                 fill="url(#geminiSparkle)"
               />
             </svg>
+          </button>
+          <button
+            onClick={() => setShowNotes((v) => !v)}
+            title="Abrir Sticky Notes (anotaciones rápidas)"
+            className={`relative flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition shadow-md ${
+              showNotes
+                ? "bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 ring-2 ring-amber-300/60"
+                : "bg-gradient-to-r from-amber-500/20 to-orange-500/20 border border-amber-400/50 text-amber-300 hover:from-amber-400/30 hover:to-orange-400/30 hover:border-amber-300"
+            }`}
+          >
+            <StickyIcon className="w-3.5 h-3.5" />
+            <span>Notas</span>
+            {stickyNotes.length > 0 && (
+              <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${showNotes ? "bg-slate-950/20 text-slate-950" : "bg-amber-400 text-slate-950"}`}>
+                {stickyNotes.length}
+              </span>
+            )}
           </button>
           <button
             onClick={() => setShowSettings(true)}
@@ -3975,6 +4006,16 @@ export default function App() {
                           }`
                         : m.from_name}
                     </span>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDelete(m);
+                      }}
+                      title="Eliminar correo"
+                      className="p-1.5 rounded-lg text-[var(--muted-foreground)]/60 hover:text-red-400 hover:bg-red-500/15 transition shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                     <div className="flex-1 min-w-0">
                       <div className="truncate">
                         {isSuspicious(m) && <span className="px-1.5 py-0.5 rounded bg-red-600 text-white mr-1.5">⚠️ Sospechoso</span>}
@@ -4287,6 +4328,41 @@ export default function App() {
             )}
           </div>
         </main>
+        {showNotes && (
+          <StickyNotesDrawer
+            notes={stickyNotes}
+            onSaveNote={(note) => {
+              setStickyNotes((prev) => {
+                const exists = prev.some((n) => n.id === note.id);
+                return exists ? prev.map((n) => (n.id === note.id ? note : n)) : [note, ...prev];
+              });
+              if (isTauri()) {
+                saveStickyNote(note).catch(() => {});
+              }
+            }}
+            onDeleteNote={(id) => {
+              setStickyNotes((prev) => prev.filter((n) => n.id !== id));
+              if (isTauri()) {
+                deleteStickyNote(id).catch(() => {});
+              }
+            }}
+            onImportNotes={(imported) => {
+              setStickyNotes((prev) => {
+                const map = new Map(prev.map((n) => [n.id, n]));
+                imported.forEach((n) => map.set(n.id, n));
+                return Array.from(map.values());
+              });
+              if (isTauri()) {
+                importStickyNotes(imported).then(setStickyNotes).catch(() => {});
+              }
+            }}
+            onSendNoteByEmail={(subject, body) => {
+              openNewCompose("", subject, body);
+            }}
+            onClose={() => setShowNotes(false)}
+            notify={notify}
+          />
+        )}
 
         {/* RIGHT SIDE DRAWER */}
         {sideApp && (
@@ -5426,7 +5502,7 @@ export default function App() {
               </div>
             )}
 
-            {settingsUnlocked && settingsTab === "sync" && (
+            {settingsTab === "sync" && (
               <div className="space-y-3">
                 <div className="grid grid-cols-2 gap-3">
                   <div>
@@ -5670,7 +5746,7 @@ export default function App() {
               </div>
             )}
 
-            {settingsUnlocked && settingsTab === "rules" && (
+            {settingsTab === "rules" && (
               <MailRulesSettings
                 rules={config.rules || []}
                 labels={labels}
