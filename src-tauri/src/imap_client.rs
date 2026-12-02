@@ -508,25 +508,104 @@ pub fn fetch_emails(
     } else {
         1
     };
-    let seq_range = format!("{start}:{total}");
-    let messages = session
-        .fetch(seq_range, "(UID FLAGS BODYSTRUCTURE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048>)")
-        .map_err(|e| format!("Error descargando correos: {e}"))?;
-
-    let mut records = Vec::new();
-    for msg in messages.iter() {
-        if let Some(rec) = parse_fetched_message(msg, folder) {
-            records.push(rec);
-        }
-    }
 
     let is_standard_folder = matches!(
         folder.to_lowercase().as_str(),
         "inbox" | "sent" | "drafts" | "trash" | "spam" | "archive" | "all"
     );
-    if is_standard_folder && cfg.sync_days > 0 {
-        let cutoff = chrono::Utc::now().timestamp() - (cfg.sync_days as i64) * 86400;
-        records.retain(|r| r.timestamp == 0 || r.timestamp >= cutoff);
+    let cutoff = if is_standard_folder && cfg.sync_days > 0 {
+        Some(chrono::Utc::now().timestamp() - (cfg.sync_days as i64) * 86400)
+    } else {
+        None
+    };
+
+    const QUERY: &str = "(UID FLAGS BODYSTRUCTURE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048>)";
+    const CHUNK_SIZE: u32 = 25;
+    let mut records = Vec::new();
+    let mut cursor_end = total;
+
+    while cursor_end >= start {
+        let cursor_start = if cursor_end >= start + CHUNK_SIZE - 1 {
+            cursor_end - CHUNK_SIZE + 1
+        } else {
+            start
+        };
+        let seq_range = format!("{cursor_start}:{cursor_end}");
+        let mut chunk_msgs = session.fetch(&seq_range, QUERY);
+
+        if chunk_msgs.is_err() {
+            // Reconnect once if Gmail dropped the connection mid-stream (Connection Lost)
+            let _ = session.logout();
+            if let Ok(mut new_sess) = connect_imap(cfg) {
+                if new_sess.select(&resolved).is_ok() {
+                    session = new_sess;
+                    chunk_msgs = session.fetch(&seq_range, QUERY);
+                }
+            }
+        }
+
+        let mut chunk_records = Vec::new();
+        match chunk_msgs {
+            Ok(messages) => {
+                for msg in messages.iter() {
+                    if let Some(rec) = parse_fetched_message(msg, folder) {
+                        chunk_records.push(rec);
+                    }
+                }
+            }
+            Err(e) => {
+                // If even a 25-message chunk fails, fallback to 5-message sub-chunks so one bad/huge message doesn't break the folder
+                let mut sub_end = cursor_end;
+                let mut any_ok = false;
+                while sub_end >= cursor_start {
+                    let sub_start = if sub_end >= cursor_start + 4 { sub_end - 4 } else { cursor_start };
+                    let sub_range = format!("{sub_start}:{sub_end}");
+                    let mut sub_res = session.fetch(&sub_range, QUERY);
+                    if sub_res.is_err() {
+                        let _ = session.logout();
+                        if let Ok(mut new_sess) = connect_imap(cfg) {
+                            if new_sess.select(&resolved).is_ok() {
+                                session = new_sess;
+                                sub_res = session.fetch(&sub_range, QUERY);
+                            }
+                        }
+                    }
+                    if let Ok(sub_msgs) = sub_res {
+                        any_ok = true;
+                        for msg in sub_msgs.iter() {
+                            if let Some(rec) = parse_fetched_message(msg, folder) {
+                                chunk_records.push(rec);
+                            }
+                        }
+                    }
+                    if sub_start <= 1 || sub_start <= cursor_start {
+                        break;
+                    }
+                    sub_end = sub_start - 1;
+                }
+                if !any_ok && records.is_empty() {
+                    return Err(format!("Error descargando correos: {e}"));
+                }
+            }
+        }
+
+        let all_older_than_margin = cutoff.map_or(false, |c| {
+            !chunk_records.is_empty()
+                && chunk_records
+                    .iter()
+                    .all(|r| r.timestamp > 0 && r.timestamp < c - 7 * 86400)
+        });
+
+        records.extend(chunk_records);
+
+        if all_older_than_margin || cursor_start <= 1 || cursor_start <= start {
+            break;
+        }
+        cursor_end = cursor_start - 1;
+    }
+
+    if let Some(c) = cutoff {
+        records.retain(|r| r.timestamp == 0 || r.timestamp >= c);
     }
     records.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
     let _ = session.logout();
