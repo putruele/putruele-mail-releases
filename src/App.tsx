@@ -81,14 +81,14 @@ import type {
   StickyNote,
   TaskItemInfo,
 } from "./types";
-import { PutrueleChat, SUPABASE_CHAT_SQL } from "./components/PutrueleChat";
+import { PutrueleChat, SUPABASE_CHAT_SQL, SUPABASE_CHAT_STRICT_RLS_SQL } from "./components/PutrueleChat";
 import { SignatureSettings } from "./components/SignatureSettings";
 import { MailRulesSettings } from "./components/MailRulesSettings";
 import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.27";
+const APP_VERSION = "0.1.28";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -4497,6 +4497,42 @@ export default function App() {
                 sendNativeNotification(`💬 ${sender}`, body).catch(() => {});
               }
             }}
+            onPollOtpCode={async () => {
+              const nowSec = Math.floor(Date.now() / 1000);
+              const extractOtp = (list: EmailRecord[]): string | null => {
+                for (const m of list) {
+                  if (nowSec - (m.timestamp || 0) > 300) continue;
+                  const hay = `${m.from_email} ${m.from_name} ${m.subject}`.toLowerCase();
+                  if (!/supabase|confirm|login|code|verific/i.test(hay)) continue;
+                  const txt = `${m.subject} ${m.snippet} ${m.body_text}`;
+                  const match = txt.match(/\b(\d{6})\b/);
+                  if (match) return match[1];
+                }
+                return null;
+              };
+              const localHit = extractOtp(emailsRef.current);
+              if (localHit) return localHit;
+              if (isTauri()) {
+                try {
+                  const maxUid = Array.from(knownInboxUidsRef.current).reduce((mx, u) => (u > mx ? u : mx), 0);
+                  const res = await checkNewInboxEmails(maxUid, []);
+                  if (res.new_emails.length > 0) {
+                    const hit = extractOtp(res.new_emails);
+                    if (hit) return hit;
+                    for (const nm of res.new_emails) {
+                      const hay = `${nm.from_email} ${nm.subject}`.toLowerCase();
+                      if (/supabase|confirm|login|code|verific/i.test(hay)) {
+                        const full = await fetchEmailDetail("inbox", nm.uid);
+                        const fullTxt = `${full.subject} ${full.snippet} ${full.body_text} ${full.body_html}`;
+                        const m6 = fullTxt.match(/\b(\d{6})\b/);
+                        if (m6) return m6[1];
+                      }
+                    }
+                  }
+                } catch {}
+              }
+              return null;
+            }}
           />
         </div>
 
@@ -6769,16 +6805,29 @@ export default function App() {
                     2) Entrá a <strong>SQL Editor</strong>, pegá el script de abajo y tocá <strong>Run</strong>.<br />
                     3) Copiá tu <strong>Project URL</strong> y <strong>anon public key</strong> (desde <em>Project Settings → API</em>) y pegalas acá abajo.
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard.writeText(SUPABASE_CHAT_SQL);
-                      notify("✓ Script SQL copiado al portapapeles");
-                    }}
-                    className="mt-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs cursor-pointer"
-                  >
-                    📋 Copiar Script SQL de instalación
-                  </button>
+                  <div className="flex flex-wrap gap-2 mt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(SUPABASE_CHAT_SQL);
+                        notify("✓ Script SQL inicial copiado al portapapeles");
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs cursor-pointer"
+                    >
+                      📋 Copiar Script SQL inicial
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(SUPABASE_CHAT_STRICT_RLS_SQL);
+                        notify("🔒 Script Candado RLS (Paso 2) copiado al portapapeles");
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold text-xs cursor-pointer"
+                      title="Ejecutar en Supabase SQL Editor SOLO cuando todas las PCs ya tengan v0.1.28+"
+                    >
+                      🔒 Copiar Candado RLS (Paso 2)
+                    </button>
+                  </div>
                 </div>
 
                 <div className="space-y-2.5">

@@ -66,6 +66,38 @@ CREATE POLICY "chat_attachments_select" ON storage.objects FOR SELECT USING (buc
 CREATE POLICY "chat_attachments_insert" ON storage.objects FOR INSERT WITH CHECK (bucket_id = 'chat-attachments');
 CREATE POLICY "chat_attachments_delete" ON storage.objects FOR DELETE USING (bucket_id = 'chat-attachments');`;
 
+export const SUPABASE_CHAT_STRICT_RLS_SQL = `-- PASO 2: Ejecutar en Supabase -> SQL Editor SOLO cuando todas las PCs ya actualizaron a v0.1.28+
+DROP POLICY IF EXISTS "allow_all_users" ON chat_users;
+DROP POLICY IF EXISTS "allow_all_channels" ON chat_channels;
+DROP POLICY IF EXISTS "allow_all_messages" ON chat_messages;
+
+CREATE POLICY "auth_read_users" ON chat_users FOR SELECT TO authenticated
+  USING (lower(auth.jwt()->>'email') LIKE '%@putruele.com.ar' OR lower(auth.jwt()->>'email') LIKE '%@bodegaputruele.com');
+CREATE POLICY "auth_upsert_own_user" ON chat_users FOR INSERT TO authenticated
+  WITH CHECK (lower(email) = lower(auth.jwt()->>'email'));
+CREATE POLICY "auth_update_own_user" ON chat_users FOR UPDATE TO authenticated
+  USING (lower(email) = lower(auth.jwt()->>'email'))
+  WITH CHECK (lower(email) = lower(auth.jwt()->>'email'));
+
+CREATE POLICY "auth_read_channels" ON chat_channels FOR SELECT TO authenticated
+  USING (NOT is_dm OR cardinality(participants) = 0 OR lower(auth.jwt()->>'email') = ANY(participants));
+CREATE POLICY "auth_insert_channels" ON chat_channels FOR INSERT TO authenticated
+  WITH CHECK (lower(auth.jwt()->>'email') = ANY(participants) OR cardinality(participants) = 0);
+
+CREATE POLICY "auth_read_my_messages" ON chat_messages FOR SELECT TO authenticated
+  USING (
+    (channel_id NOT LIKE 'dm:%' AND EXISTS (
+      SELECT 1 FROM chat_channels c WHERE c.id = channel_id
+        AND (cardinality(c.participants) = 0 OR lower(auth.jwt()->>'email') = ANY(c.participants))
+    ))
+    OR (channel_id LIKE 'dm:%' AND (
+      lower(channel_id) LIKE 'dm:' || lower(auth.jwt()->>'email') || '__%'
+      OR lower(channel_id) LIKE '%__' || lower(auth.jwt()->>'email')
+    ))
+  );
+CREATE POLICY "auth_insert_own_messages" ON chat_messages FOR INSERT TO authenticated
+  WITH CHECK (lower(sender_email) = lower(auth.jwt()->>'email'));`;
+
 const DEFAULT_SUPABASE_URL = "https://tztlgmwmllhjhhzengrp.supabase.co";
 const DEFAULT_SUPABASE_ANON_KEY =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR6dGxnbXdtbGxoamhoemVuZ3JwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYwNDM0NDUsImV4cCI6MjExMTYxOTQ0NX0.EVjPHEHVVAIypxZagN3SzXTbF1V5s5H78jB60682lHI";
@@ -77,6 +109,7 @@ interface PutrueleChatProps {
   onNotify: (msg: string) => void;
   onNewChatMessage?: (sender: string, body: string) => void;
   onUnreadChange?: (count: number) => void;
+  onPollOtpCode?: () => Promise<string | null>;
 }
 
 function isEmailAllowed(email: string, domainsCsv: string, emailsCsv: string): boolean {
@@ -111,6 +144,7 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
   onNotify,
   onNewChatMessage,
   onUnreadChange,
+  onPollOtpCode,
 }) => {
   const myEmail = (config.smtp_email || config.gmail_email || "").trim().toLowerCase();
   const myName = (config.smtp_display_name || myEmail.split("@")[0] || "Usuario").trim();
@@ -120,6 +154,23 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
     .replace(/\/+$/, "");
   const supaKey = (config.supabase_anon_key || DEFAULT_SUPABASE_ANON_KEY).trim();
   const configured = Boolean(supaUrl && supaKey && myEmail);
+
+  const [supaSession, setSupaSession] = useState<{
+    access_token: string;
+    refresh_token: string;
+    expires_at: number;
+  } | null>(() => {
+    if (!myEmail) return null;
+    try {
+      const raw = localStorage.getItem(`pm_supa_auth_${myEmail}`);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [otpStep, setOtpStep] = useState<"idle" | "sending" | "waiting" | "verifying">("idle");
+  const [otpCode, setOtpCode] = useState("");
+  const [otpError, setOtpError] = useState<string | null>(null);
 
   const [users, setUsers] = useState<ChatUser[]>([]);
   const [channels, setChannels] = useState<ChatChannel[]>([]);
@@ -184,13 +235,127 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
   activeChannelRef.current = activeChannelId;
   const isVisibleRef = useRef(isVisible);
   isVisibleRef.current = isVisible;
+  const supaSessionRef = useRef(supaSession);
+  supaSessionRef.current = supaSession;
+
+  function saveSupaSession(sess: { access_token: string; refresh_token: string; expires_at: number } | null) {
+    setSupaSession(sess);
+    supaSessionRef.current = sess;
+    if (!myEmail) return;
+    try {
+      if (sess) localStorage.setItem(`pm_supa_auth_${myEmail}`, JSON.stringify(sess));
+      else localStorage.removeItem(`pm_supa_auth_${myEmail}`);
+    } catch {}
+  }
+
+  async function sendOtpCode() {
+    if (!configured || otpStep === "sending") return;
+    setOtpStep("sending");
+    setOtpError(null);
+    try {
+      const res = await fetch(`${supaUrl}/auth/v1/otp`, {
+        method: "POST",
+        headers: { apikey: supaKey, "Content-Type": "application/json" },
+        body: JSON.stringify({ email: myEmail, create_user: true }),
+      });
+      if (!res.ok) {
+        const txt = await res.text().catch(() => "");
+        throw new Error(txt || `HTTP ${res.status}`);
+      }
+      setOtpStep("waiting");
+      onNotify(`📧 Código de verificación enviado a ${myEmail}`);
+    } catch (e: any) {
+      setOtpStep("idle");
+      setOtpError(`No se pudo enviar el código: ${e?.message || e}`);
+    }
+  }
+
+  async function verifyOtpCode(rawCode: string) {
+    const token = rawCode.trim();
+    if (!token || !configured || otpStep === "verifying") return;
+    setOtpStep("verifying");
+    setOtpError(null);
+    try {
+      const res = await fetch(`${supaUrl}/auth/v1/verify`, {
+        method: "POST",
+        headers: { apikey: supaKey, "Content-Type": "application/json" },
+        body: JSON.stringify({ email: myEmail, token, type: "email" }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.access_token) {
+        throw new Error(data?.error_description || data?.msg || `Código inválido (${res.status})`);
+      }
+      saveSupaSession({
+        access_token: data.access_token,
+        refresh_token: data.refresh_token,
+        expires_at: Math.floor(Date.now() / 1000) + Number(data.expires_in || 3600),
+      });
+      setOtpStep("idle");
+      setOtpCode("");
+      onNotify("🔒 Sesión segura del Chat activada");
+    } catch (e: any) {
+      setOtpStep("waiting");
+      setOtpError(String(e?.message || e));
+    }
+  }
+
+  // Auto-refresh Supabase JWT session when close to expiry
+  useEffect(() => {
+    if (!configured || !supaSession?.refresh_token) return;
+    const checkRefresh = async () => {
+      const sess = supaSessionRef.current;
+      if (!sess?.refresh_token) return;
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (sess.expires_at - nowSec > 300) return;
+      try {
+        const res = await fetch(`${supaUrl}/auth/v1/token?grant_type=refresh_token`, {
+          method: "POST",
+          headers: { apikey: supaKey, "Content-Type": "application/json" },
+          body: JSON.stringify({ refresh_token: sess.refresh_token }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data?.access_token) {
+          saveSupaSession({
+            access_token: data.access_token,
+            refresh_token: data.refresh_token || sess.refresh_token,
+            expires_at: Math.floor(Date.now() / 1000) + Number(data.expires_in || 3600),
+          });
+        }
+      } catch {
+        // silent retry
+      }
+    };
+    checkRefresh();
+    const iv = setInterval(checkRefresh, 120_000);
+    return () => clearInterval(iv);
+  }, [configured, supaUrl, supaKey, myEmail, supaSession?.refresh_token]);
+
+  // Auto-poll inbox for 6-digit OTP code while waiting
+  useEffect(() => {
+    if (otpStep !== "waiting" || !onPollOtpCode) return;
+    let cancelled = false;
+    const iv = setInterval(async () => {
+      if (cancelled) return;
+      try {
+        const found = await onPollOtpCode();
+        if (!cancelled && found) {
+          await verifyOtpCode(found);
+        }
+      } catch {}
+    }, 3500);
+    return () => {
+      cancelled = true;
+      clearInterval(iv);
+    };
+  }, [otpStep, onPollOtpCode]);
 
   async function supaFetch(path: string, init: RequestInit = {}) {
+    const bearer = supaSessionRef.current?.access_token || supaKey;
     const res = await fetch(`${supaUrl}/rest/v1/${path}`, {
       ...init,
       headers: {
         apikey: supaKey,
-        Authorization: `Bearer ${supaKey}`,
+        Authorization: `Bearer ${bearer}`,
         "Content-Type": "application/json",
         ...(init.headers || {}),
       },
@@ -561,7 +726,10 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
       <aside className="w-80 shrink-0 flex flex-col border-r border-[#222e35] bg-[#111b21]">
         <div className="px-4 py-3 bg-[#202c33] flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-sm font-bold text-[#e9edef] truncate">Putruele Chat</div>
+            <div className="text-sm font-bold text-[#e9edef] truncate flex items-center gap-1.5">
+              <span>Putruele Chat</span>
+              {supaSession && <span title="Sesión verificada con Supabase Auth" className="text-[11px] text-emerald-400">🔒</span>}
+            </div>
             <div className="text-[11px] text-[#8696a0] truncate">{myName} • 🟢 En línea</div>
           </div>
           <button
@@ -573,6 +741,49 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
             + Grupo
           </button>
         </div>
+
+        {!supaSession && (
+          <div className="px-3 py-2 bg-amber-500/10 border-b border-amber-500/30 text-[11px] space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-amber-300">🔐 Verificación segura (1 sola vez)</span>
+              {otpStep === "idle" && (
+                <button
+                  type="button"
+                  onClick={sendOtpCode}
+                  className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-black font-bold cursor-pointer"
+                >
+                  Enviar código
+                </button>
+              )}
+              {otpStep === "sending" && <span className="text-amber-200">Enviando...</span>}
+              {otpStep === "verifying" && <span className="text-emerald-300">Validando...</span>}
+            </div>
+            {otpStep === "waiting" && (
+              <div className="space-y-1">
+                <div className="text-[10px] text-[#cfd8dc]">
+                  Revisando tu bandeja automáticamente... o pegá el código de 6 dígitos:
+                </div>
+                <div className="flex gap-1">
+                  <input
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && verifyOtpCode(otpCode)}
+                    placeholder="Código 6 dígitos"
+                    className="flex-1 px-2 py-1 rounded bg-[#2a3942] text-xs text-[#e9edef] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => verifyOtpCode(otpCode)}
+                    className="px-2.5 py-1 rounded bg-[#00a884] text-[#111b21] font-bold cursor-pointer"
+                  >
+                    Validar
+                  </button>
+                </div>
+              </div>
+            )}
+            {otpError && <div className="text-[10px] text-red-400">{otpError}</div>}
+          </div>
+        )}
 
         {showNewChannel && (
           <div className="p-2.5 bg-[#182229] border-b border-[#222e35] flex gap-1.5">
