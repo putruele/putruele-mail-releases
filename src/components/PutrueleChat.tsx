@@ -248,6 +248,22 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
     } catch {}
   }
 
+  // Cargar sesión guardada en cuanto myEmail esté disponible (getConfig es asíncrono al iniciar)
+  useEffect(() => {
+    if (!myEmail) return;
+    try {
+      const raw = localStorage.getItem(`pm_supa_auth_${myEmail}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.access_token) {
+          supaSessionRef.current = parsed;
+          setSupaSession(parsed);
+          setErrorMsg(null);
+        }
+      }
+    } catch {}
+  }, [myEmail]);
+
   async function sendOtpCode() {
     if (!configured || otpStep === "sending") return;
     setOtpStep("sending");
@@ -387,7 +403,14 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
         });
         if (!cancelled) setErrorMsg(null);
       } catch (e: any) {
-        if (!cancelled) setErrorMsg(`Error conectando a Supabase: ${e?.message || e}`);
+        const msg = String(e?.message || e);
+        if (!cancelled) {
+          if (msg.includes("42501") && !supaSessionRef.current) {
+            setErrorMsg("🔒 Verificá tu correo arriba con 'Enviar código' para activar el chat seguro.");
+          } else {
+            setErrorMsg(`Error conectando a Supabase: ${msg}`);
+          }
+        }
       }
     };
     heartbeat();
@@ -396,7 +419,7 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
       cancelled = true;
       clearInterval(iv);
     };
-  }, [configured, supaUrl, supaKey, myEmail, myName]);
+  }, [configured, supaUrl, supaKey, myEmail, myName, supaSession?.access_token]);
 
   // Poll users, channels, and recent messages
   useEffect(() => {
@@ -473,7 +496,7 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
       cancelled = true;
       clearInterval(iv);
     };
-  }, [configured, supaUrl, supaKey, myEmail, config.chat_allowed_domains, config.chat_allowed_emails]);
+  }, [configured, supaUrl, supaKey, myEmail, config.chat_allowed_domains, config.chat_allowed_emails, supaSession?.access_token]);
 
   // Clear unread for active channel when chat becomes visible or channel switches
   useEffect(() => {
