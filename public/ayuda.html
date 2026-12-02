@@ -1,0 +1,849 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Manual Completo — Putruele Mail v0.1.25</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --sidebar: #111827;
+      --card: #172033;
+      --card-2: #0f172a;
+      --border: #2b3952;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --primary: #38bdf8;
+      --accent: #f59e0b;
+      --green: #10b981;
+      --red: #ef4444;
+      --purple: #a78bfa;
+    }
+    body.light {
+      --bg: #f1f5f9;
+      --sidebar: #ffffff;
+      --card: #ffffff;
+      --card-2: #f8fafc;
+      --border: #cbd5e1;
+      --text: #0f172a;
+      --muted: #475569;
+      --primary: #0284c7;
+      --accent: #d97706;
+      --green: #059669;
+      --red: #dc2626;
+      --purple: #7c3aed;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      display: flex;
+      min-height: 100vh;
+    }
+
+    @keyframes pulseGlow {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.75); transform: scale(1); }
+      50% { box-shadow: 0 0 0 8px rgba(239, 68, 68, 0); transform: scale(1.03); }
+    }
+    @keyframes pingDot {
+      0% { transform: scale(1); opacity: 0.9; }
+      75%, 100% { transform: scale(2.2); opacity: 0; }
+    }
+    @keyframes dragMail {
+      0%, 15% { transform: translate(0, 0) scale(1); opacity: 1; }
+      45% { transform: translate(115px, 28px) scale(0.95); opacity: 0.92; box-shadow: 0 10px 25px rgba(0,0,0,0.45); }
+      75% { transform: translate(195px, 52px) scale(0.86); opacity: 0.3; }
+      100% { transform: translate(0, 0) scale(1); opacity: 1; }
+    }
+    @keyframes cursorDrag {
+      0%, 15% { transform: translate(20px, 14px); opacity: 1; }
+      45% { transform: translate(135px, 42px); opacity: 1; }
+      75% { transform: translate(210px, 64px); opacity: 0; }
+      100% { transform: translate(20px, 14px); opacity: 1; }
+    }
+    @keyframes sidebarWidthAnim {
+      0%, 100% { width: 130px; }
+      40%, 60% { width: 195px; }
+      80% { width: 52px; }
+    }
+    @keyframes excelScroll {
+      0%, 20% { transform: translateY(0); }
+      55%, 85% { transform: translateY(-96px); }
+      100% { transform: translateY(0); }
+    }
+    @keyframes undoShrink {
+      0% { width: 100%; }
+      100% { width: 0%; }
+    }
+    @keyframes floatNote {
+      0%, 100% { transform: translateY(0px); }
+      50% { transform: translateY(-4px); }
+    }
+
+    /* Sidebar TOC */
+    .toc {
+      width: 280px;
+      flex-shrink: 0;
+      background: var(--sidebar);
+      border-right: 1px solid var(--border);
+      padding: 18px 14px;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand-badge {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #f59e0b, #ea580c);
+      color: #fff;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 17px;
+      flex-shrink: 0;
+    }
+    .brand h1 { font-size: 15px; margin: 0; }
+    .brand small { font-size: 11px; color: var(--muted); }
+    .search-box {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card-2);
+      color: var(--text);
+      font-size: 12px;
+      outline: none;
+    }
+    .search-box:focus { border-color: var(--primary); }
+    .toc nav { display: flex; flex-direction: column; gap: 3px; }
+    .toc a {
+      text-decoration: none;
+      color: var(--muted);
+      font-size: 12.5px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      transition: 0.15s;
+    }
+    .toc a:hover, .toc a.active {
+      background: rgba(56,189,248,0.14);
+      color: var(--text);
+      font-weight: 600;
+    }
+    .theme-btn {
+      margin-top: auto;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card-2);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    /* Main */
+    .main {
+      flex: 1;
+      padding: 26px 34px 70px;
+      max-width: 1050px;
+      min-width: 0;
+    }
+    .hero {
+      background: linear-gradient(135deg, rgba(56,189,248,0.16), rgba(245,158,11,0.12));
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px 24px;
+      margin-bottom: 24px;
+    }
+    .hero h2 { margin: 0 0 6px; font-size: 22px; }
+    .hero p { margin: 0; color: var(--muted); font-size: 14px; }
+    .pill {
+      display: inline-block;
+      padding: 2px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: rgba(56,189,248,0.15);
+      color: var(--primary);
+      border: 1px solid rgba(56,189,248,0.35);
+      margin-bottom: 8px;
+    }
+
+    section {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px 24px;
+      margin-bottom: 24px;
+    }
+    section h3 {
+      margin: 0 0 10px;
+      font-size: 18px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+    }
+    .lead { font-size: 13.5px; color: var(--muted); margin: 0 0 12px; }
+
+    .steps {
+      margin: 10px 0 14px;
+      padding-left: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .steps li {
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 12px;
+      font-size: 13px;
+      color: var(--muted);
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+    }
+    .step-num {
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      background: rgba(56,189,248,0.18);
+      color: var(--primary);
+      font-weight: 800;
+      font-size: 11.5px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+    .steps li strong { color: var(--text); }
+
+    .stage {
+      margin-top: 14px;
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      position: relative;
+      overflow: hidden;
+    }
+    .stage-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      font-weight: 700;
+    }
+    .stage-badge {
+      font-size: 10.5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(16,185,129,0.15);
+      color: var(--green);
+      border: 1px solid rgba(16,185,129,0.35);
+      text-transform: none;
+      letter-spacing: 0;
+    }
+
+    .ui-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.15s;
+      user-select: none;
+    }
+    .ui-btn:hover { border-color: var(--primary); }
+    .ui-btn.amber { background: linear-gradient(90deg, #f59e0b, #ea580c); color: #fff; border-color: #fbbf24; }
+    .ui-btn.red { background: #dc2626; color: #fff; border-color: #fca5a5; }
+    .ui-btn.blue { background: rgba(56,189,248,0.16); color: var(--primary); border-color: var(--primary); }
+    .ui-btn.green { background: #059669; color: #fff; border-color: #34d399; }
+
+    .ping-wrap { position: relative; display: inline-flex; width: 9px; height: 9px; }
+    .ping-ring { position: absolute; inset: 0; border-radius: 50%; background: #fb923c; animation: pingDot 1.3s infinite; }
+    .ping-core { position: relative; width: 9px; height: 9px; border-radius: 50%; background: #ef4444; }
+    .beacon-pill { animation: pulseGlow 1.6s infinite; }
+
+    /* Drag & Drop animation stage */
+    .dnd-arena {
+      display: grid;
+      grid-template-columns: 1fr 170px;
+      gap: 12px;
+      min-height: 110px;
+      position: relative;
+    }
+    .mail-row-anim {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 8px 10px;
+      font-size: 12px;
+      animation: dragMail 4.2s ease-in-out infinite;
+      position: relative;
+      z-index: 2;
+    }
+    .cursor-hand {
+      position: absolute;
+      font-size: 18px;
+      z-index: 5;
+      pointer-events: none;
+      animation: cursorDrag 4.2s ease-in-out infinite;
+    }
+    .drop-target {
+      border: 1px dashed var(--primary);
+      background: rgba(56,189,248,0.08);
+      border-radius: 9px;
+      padding: 8px 10px;
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Sidebar resize animation */
+    .resize-demo {
+      display: flex;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      height: 108px;
+      background: var(--card);
+    }
+    .resize-side {
+      background: var(--sidebar);
+      border-right: 2px solid var(--primary);
+      padding: 8px;
+      font-size: 11px;
+      overflow: hidden;
+      white-space: nowrap;
+      animation: sidebarWidthAnim 5.5s ease-in-out infinite;
+      position: relative;
+    }
+    .resize-main { flex: 1; padding: 10px; font-size: 11.5px; color: var(--muted); }
+
+    /* Excel scroll animation */
+    .excel-window {
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      overflow: hidden;
+      background: #fff;
+      color: #0f172a;
+      font-size: 11px;
+    }
+    .excel-head {
+      background: #15803d;
+      color: #fff;
+      font-weight: 700;
+      display: grid;
+      grid-template-columns: 75px 1fr 70px;
+      padding: 5px 8px;
+    }
+    .excel-body {
+      height: 92px;
+      overflow: hidden;
+      position: relative;
+    }
+    .excel-rows {
+      animation: excelScroll 6s ease-in-out infinite;
+    }
+    .excel-row {
+      display: grid;
+      grid-template-columns: 75px 1fr 70px;
+      padding: 4px 8px;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .excel-foot {
+      background: #f1f5f9;
+      border-top: 1px solid #cbd5e1;
+      padding: 4px 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    /* Undo send bar */
+    .undo-bar {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 12px;
+      font-size: 12px;
+    }
+    .undo-track {
+      height: 4px;
+      background: var(--border);
+      border-radius: 999px;
+      margin-top: 6px;
+      overflow: hidden;
+    }
+    .undo-fill {
+      height: 100%;
+      background: var(--accent);
+      animation: undoShrink 5s linear infinite;
+    }
+
+    /* Tree */
+    .tree-box {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .tree-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 6px;
+      border-radius: 8px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .tree-item:hover { background: rgba(56,189,248,0.1); }
+    .tree-children { overflow: hidden; transition: max-height 0.25s ease, opacity 0.25s ease; }
+    .tree-children.collapsed { max-height: 0; opacity: 0; }
+    .tree-children.expanded { max-height: 200px; opacity: 1; }
+    .tree-indent-1 { padding-left: 20px; }
+    .tree-indent-2 { padding-left: 38px; }
+    .chev { display: inline-block; width: 12px; text-align: center; transition: transform 0.2s ease; }
+    .chev.open { transform: rotate(90deg); }
+    .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+
+    /* Note */
+    .note-mock {
+      background: #fef3c7;
+      color: #1e293b;
+      border: 1px solid #fcd34d;
+      border-radius: 10px;
+      padding: 10px 12px;
+      animation: floatNote 3.2s ease-in-out infinite;
+    }
+    .note-mock-hdr {
+      display: flex;
+      justify-content: space-between;
+      font-weight: 700;
+      font-size: 12px;
+      border-bottom: 1px solid rgba(0,0,0,0.1);
+      padding-bottom: 5px;
+      margin-bottom: 6px;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 14px;
+    }
+    .tip, .warn {
+      margin-top: 12px;
+      padding: 10px 13px;
+      border-radius: 10px;
+      font-size: 12.5px;
+    }
+    .tip { background: rgba(16,185,129,0.1); border: 1px solid rgba(16,185,129,0.3); }
+    .warn { background: rgba(245,158,11,0.1); border: 1px solid rgba(245,158,11,0.35); }
+    .prog-track { margin-top: 8px; height: 6px; border-radius: 999px; background: var(--border); overflow: hidden; }
+    .prog-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #38bdf8, #f59e0b); transition: width 0.35s ease; }
+
+    @media (max-width: 820px) {
+      body { flex-direction: column; }
+      .toc { width: 100%; height: auto; position: static; }
+      .main { padding: 18px; }
+      .dnd-arena { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <aside class="toc">
+    <div class="brand">
+      <div class="brand-badge">P</div>
+      <div>
+        <h1>Putruele Mail</h1>
+        <small>Manual Paso a Paso • v0.1.24</small>
+      </div>
+    </div>
+    <input id="searchInput" class="search-box" type="search" placeholder="🔍 Buscar función o duda..." />
+    <nav id="tocNav">
+      <a href="#sec-conexion">1. Conexión, OAuth y Clave 16</a>
+      <a href="#sec-bandeja">2. Bandeja, Arrastre y Menú</a>
+      <a href="#sec-etiquetas">3. Etiquetas y Sub-etiquetas</a>
+      <a href="#sec-redactar">4. Redactar, Grupos y Seguridad</a>
+      <a href="#sec-buscador">5. Buscador Avanzado</a>
+      <a href="#sec-excel">6. Visor de Adjuntos y Excel</a>
+      <a href="#sec-offline">7. Modo Offline y Salida</a>
+      <a href="#sec-notas">8. Sticky Notes y Recordatorios</a>
+      <a href="#sec-reglas">9. Reglas Automáticas</a>
+      <a href="#sec-herramientas">10. Chat, Calendario y Extras</a>
+      <a href="#sec-temas">11. Temas y Actualizaciones</a>
+    </nav>
+    <button class="theme-btn" onclick="document.body.classList.toggle('light')">🌗 Cambiar Claro / Oscuro</button>
+  </aside>
+
+  <main class="main">
+    <div class="hero">
+      <span class="pill">Manual Interactivo Detallado • Putruele Mail v0.1.24</span>
+      <h2>Guía Completa de Uso — Putruele Mail</h2>
+      <p>Aprendé cómo usar cada herramienta paso a paso con simulaciones animadas. Cada vez que sumemos una función nueva al programa, este manual se actualiza automáticamente.</p>
+    </div>
+
+    <!-- 1 -->
+    <section id="sec-conexion" data-search="conexion cuenta oauth clave 16 digitos smtp allytech imap sesion expirada">
+      <h3>1. Cómo conectar tu cuenta (OAuth 2.0 o Clave de 16 Dígitos)</h3>
+      <p class="lead">Putruele Mail lee tus correos desde <strong>Gmail (IMAP)</strong> y envía tus correos corporativos por <strong>Allytech (SMTP)</strong>.</p>
+      <ul class="steps">
+        <li><span class="step-num">1</span><div>Hacé clic en <strong>Configurar</strong> (arriba a la derecha) y entrá a la pestaña <strong>Cuenta / Gmail</strong>.</div></li>
+        <li><span class="step-num">2</span><div><strong>Método recomendado (OAuth 2.0):</strong> Tocá <em>"Iniciar sesión con Google"</em>. Se abre tu navegador, aceptás los permisos y quedás conectado también con <strong>Calendario, Contactos, Tareas y tu foto de perfil</strong>.</div></li>
+        <li><span class="step-num">3</span><div><strong>Método alternativo (Clave de 16 dígitos):</strong> Tocá el link <em>"Obtener clave de 16 dígitos ↗"</em> (requiere tener activa la verificación en 2 pasos en Google), generá la clave en Google y pegala en el campo.</div></li>
+        <li><span class="step-num">4</span><div>En la pestaña <strong>SMTP Allytech</strong> verificá tu correo corporativo (<code>@putruele.com.ar</code> o <code>@bodegaputruele.com</code>) y contraseña SMTP, luego tocá <strong>Guardar</strong>.</div></li>
+      </ul>
+      <div class="stage">
+        <div class="stage-hdr"><span>Simulación en vivo — Flujo de conexión</span><span class="stage-badge" id="authStageTxt">Paso 1: Elegí método</span></div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+          <span class="ui-btn blue" id="authBtn1">🔐 Iniciar sesión con Google</span>
+          <span style="color:var(--muted)">➔</span>
+          <span class="ui-btn" id="authBtn2">🔑 O Clave 16 dígitos ↗</span>
+          <span style="color:var(--muted)">➔</span>
+          <span class="ui-btn green" id="authBtn3">✓ Activo • mail.putruele.com.ar</span>
+        </div>
+      </div>
+      <div class="warn"><strong>¿Cambiaste tu contraseña de Gmail?</strong> Google invalida automáticamente las claves de 16 dígitos cuando cambiás tu contraseña principal: generá una nueva desde el link directo y pegala en Configurar.</div>
+    </section>
+
+    <!-- 2 -->
+    <section id="sec-bandeja" data-search="bandeja recibidos enviados borradores archivados spam papelera menu lateral ancho contraer paginacion arrastrar">
+      <h3>2. Bandeja de Entrada, Arrastre de Correos y Menú Lateral</h3>
+      <p class="lead">Podés organizar tus correos rápidamente arrastrándolos con el mouse y ajustar el tamaño del menú izquierdo a tu comodidad.</p>
+      <ul class="steps">
+        <li><span class="step-num">1</span><div><strong>Mover correos arrastrando:</strong> Mantené apretado el clic izquierdo sobre un correo de la lista y soltalo sobre <em>Archivados</em>, <em>Spam</em>, <em>Papelera</em> o cualquier etiqueta de la izquierda.</div></li>
+        <li><span class="step-num">2</span><div><strong>Ajustar el ancho del menú:</strong> Pasá el mouse por la línea vertical entre el menú izquierdo y la lista de correos hasta que aparezca la flecha doble, y arrastrá para ensanchar o achicar.</div></li>
+        <li><span class="step-num">3</span><div><strong>Contraer a solo íconos:</strong> Tocá el botón flotante <strong>‹ / ›</strong> ubicado en el centro de la línea divisoria para ganar más espacio en pantalla.</div></li>
+        <li><span class="step-num">4</span><div><strong>Paginación y Spam:</strong> Arriba a la derecha cambiás de página con <strong>‹</strong> y <strong>›</strong> (ej. <code>1–50 de 939</code>). Si entra correo en <em>Spam</em>, la carpeta titila con un punto rojo.</div></li>
+      </ul>
+      <div class="grid-2">
+        <div class="stage">
+          <div class="stage-hdr"><span>Animación — Arrastrar correo a carpeta</span><span class="stage-badge">Auto-demo</span></div>
+          <div class="dnd-arena">
+            <div style="position:relative;">
+              <div class="mail-row-anim"><strong>Juan Pérez</strong><br><small style="color:var(--muted)">Remito cosecha 2026.pdf</small></div>
+              <div class="cursor-hand">👆</div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:6px;">
+              <div class="drop-target"><span>📦 Archivados</span><small>Soltar</small></div>
+              <div class="drop-target" style="border-color:var(--red);background:rgba(239,68,68,0.08)">
+                <span>🚫 Spam</span>
+                <span class="ping-wrap"><span class="ping-ring"></span><span class="ping-core"></span></span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="stage">
+          <div class="stage-hdr"><span>Animación — Ensanchar y contraer menú</span><span class="stage-badge">Auto-demo</span></div>
+          <div class="resize-demo">
+            <div class="resize-side">
+              <div>📥 Recibidos</div>
+              <div>➤ Enviados</div>
+              <div>🏷️ Administracion Putruele...</div>
+            </div>
+            <div class="resize-main">Lista de correos se adapta automáticamente al ancho del menú lateral.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3 -->
+    <section id="sec-etiquetas" data-search="etiquetas subetiquetas arbol gmail color refrescar">
+      <h3>3. Cómo usar Etiquetas y Sub-etiquetas (Árbol tipo Gmail)</h3>
+      <p class="lead">Las carpetas creadas con barra (<code>Padre/Hijo</code>) se muestran exactamente como en Gmail, con flechas para expandir o contraer.</p>
+      <ul class="steps">
+        <li><span class="step-num">1</span><div><strong>Expandir o contraer:</strong> Hacé clic en la flechita <strong>▸ / ▾</strong> para abrir o cerrar las sub-etiquetas de una carpeta sin cambiar de vista.</div></li>
+        <li><span class="step-num">2</span><div><strong>Crear o actualizar:</strong> Tocá <strong>+</strong> para crear una etiqueta nueva en Gmail. Si creaste una etiqueta desde Gmail web o el celular, tocá <strong>↻</strong> para traerla en 0.2 segundos.</div></li>
+        <li><span class="step-num">3</span><div><strong>Opciones de cada etiqueta (⋮):</strong> Pasá el mouse sobre una etiqueta y tocá <strong>⋮</strong> para cambiarle el color, ocultarla (o mostrarla solo si tiene sin leer), renombrarla, eliminarla o crear una sub-etiqueta adentro.</div></li>
+      </ul>
+      <div class="stage">
+        <div class="stage-hdr"><span>Ejemplo interactivo — Tocá las carpetas o ↻</span><span class="stage-badge" id="lblSyncTxt">Sincronizado</span></div>
+        <div class="grid-2">
+          <div class="tree-box">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:12px;">
+              <strong>Etiquetas</strong>
+              <span style="display:flex;gap:6px;">
+                <button type="button" class="ui-btn" style="padding:2px 7px;" onclick="simLabelRefresh()">↻</button>
+                <button type="button" class="ui-btn" style="padding:2px 7px;">+</button>
+              </span>
+            </div>
+            <div class="tree-item" onclick="toggleTree('t1','c1')"><span id="c1" class="chev open">▸</span><span class="dot" style="background:#3b82f6"></span><strong>Administracion Putruele</strong></div>
+            <div id="t1" class="tree-children expanded">
+              <div class="tree-item tree-indent-1"><span class="dot" style="background:#10b981"></span>AEROLINEAS ARGENTINAS <small style="margin-left:auto;color:var(--primary)">2</small></div>
+              <div class="tree-item tree-indent-1" onclick="toggleTree('t2','c2')"><span id="c2" class="chev open">▸</span><span class="dot" style="background:#8b5cf6"></span>Alfredo</div>
+              <div id="t2" class="tree-children expanded">
+                <div class="tree-item tree-indent-2"><span class="dot" style="background:#ec4899"></span>Facturas 2026</div>
+              </div>
+            </div>
+          </div>
+          <div style="font-size:12.5px;color:var(--muted);display:flex;align-items:center;">
+            Podés arrastrar cualquier correo directo sobre una sub-etiqueta (ej. <em>Facturas 2026</em>) para archivarlo ordenado al instante.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4 -->
+    <section id="sec-redactar" data-search="redactar enviar deshacer envio firmas adjuntos phishing grupos contactos">
+      <h3>4. Redactar, Grupos de Contactos, Firmas y Deshacer Envío</h3>
+      <ul class="steps">
+        <li><span class="step-num">1</span><div><strong>Redactar flotante:</strong> Tocá <strong>✏️ Redactar</strong>. Podés arrastrar la ventana desde su barra superior, minimizarla o abrir varios correos mientras escribís.</div></li>
+        <li><span class="step-num">2</span><div><strong>Usar Grupos de Contactos:</strong> En <em>Para</em>, empezá a escribir el nombre de un grupo (creado en 👤 de la barra derecha) y se cargan todos los destinatarios juntos.</div></li>
+        <li><span class="step-num">3</span><div><strong>Adjuntar archivos:</strong> Arrastrá archivos desde Windows directo adentro de la ventana de Redactar o usá el clip 📎.</div></li>
+        <li><span class="step-num">4</span><div><strong>Deshacer envío (5 segundos):</strong> Al tocar <strong>Enviar</strong>, tenés 5 segundos con botón <strong>Cancelar / Editar</strong> por si te olvidaste algo antes de que salga por Allytech SMTP.</div></li>
+      </ul>
+      <div class="stage">
+        <div class="stage-hdr"><span>Animación — Ventana de Deshacer Envío (5s)</span><span class="stage-badge">Auto-demo</span></div>
+        <div class="undo-bar">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span>📤 Enviando a <strong>administracion@putruele.com.ar</strong>...</span>
+            <span class="ui-btn amber" style="padding:3px 10px;">↩️ Deshacer envío</span>
+          </div>
+          <div class="undo-track"><div class="undo-fill"></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5 -->
+    <section id="sec-buscador" data-search="buscar buscador avanzado filtros fecha adjuntos remitente">
+      <h3>5. Buscador Rápido y Filtros Avanzados</h3>
+      <ul class="steps">
+        <li><span class="step-num">1</span><div><strong>Búsqueda instantánea:</strong> Escribí cualquier palabra arriba para buscar en asunto, remitente, cuerpo y nombres de adjuntos.</div></li>
+        <li><span class="step-num">2</span><div><strong>Filtros avanzados (▾):</strong> Tocá la flechita <strong>▾</strong> dentro de la barra de búsqueda para combinar <em>De</em>, <em>Asunto</em>, <em>Carpeta/Etiqueta</em>, <em>Intervalo de fechas</em>, <em>Solo no leídos</em> y <em>Tiene archivos adjuntos</em>.</div></li>
+      </ul>
+    </section>
+
+    <!-- 6 -->
+    <section id="sec-excel" data-search="excel xlsx xls adjuntos visor hoja activa filtros ir al final pdf">
+      <h3>6. Visor de Adjuntos y Planillas Excel (<code>.xlsx</code> / <code>.xls</code>)</h3>
+      <ul class="steps">
+        <li><span class="step-num">1</span><div><strong>Vista previa directa:</strong> Hacé clic en cualquier adjunto (PDF, imagen o Excel) para verlo sin salir del programa.</div></li>
+        <li><span class="step-num">2</span><div><strong>Hoja activa y filtros reales:</strong> Los archivos Excel abren en la misma hoja que dejaste activa al guardar, respetan colores/bordes y ocultan las filas filtradas.</div></li>
+        <li><span class="step-num">3</span><div><strong>Ir al final (<code>⬇ Ir al final</code>):</strong> En planillas largas, tocá el botón verde abajo a la derecha para saltar directo a los últimos datos cargados.</div></li>
+      </ul>
+      <div class="stage">
+        <div class="stage-hdr"><span>Animación — Visor Excel + botón "Ir al final"</span><span class="stage-badge">Auto-scroll</span></div>
+        <div class="excel-window">
+          <div class="excel-head"><span>Fecha</span><span>Producto / Detalle</span><span>Total</span></div>
+          <div class="excel-body">
+            <div class="excel-rows">
+              <div class="excel-row"><span>02/01/26</span><span>TOMATE CHERRY</span><span>$41.990</span></div>
+              <div class="excel-row"><span>15/03/26</span><span>TOMATE RACIMO</span><span>$30.940</span></div>
+              <div class="excel-row"><span>20/05/26</span><span>REMOLACHA GOURMET</span><span>$17.127</span></div>
+              <div class="excel-row"><span>13/08/26</span><span>REMOLACHA IFCO</span><span>$15.200</span></div>
+              <div class="excel-row"><span>02/10/26</span><span>REMOLACHA IFCO</span><span>$28.973</span></div>
+              <div class="excel-row" style="background:#dcfce7;font-weight:700;"><span>19/10/26</span><span>ÚLTIMO REGISTRO CARGADO</span><span>$138.895</span></div>
+            </div>
+          </div>
+          <div class="excel-foot">
+            <span style="font-size:10.5px;color:#475569;">Hoja activa: <strong>Resultado 2026</strong></span>
+            <span class="ui-btn green" style="padding:2px 8px;font-size:10.5px;">⬇ Ir al final</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7 -->
+    <section id="sec-offline" data-search="offline sin conexion internet bandeja salida outbox 3 meses cancelar">
+      <h3>7. Cómo trabajar sin internet (Modo Offline + Bandeja de Salida)</h3>
+      <ul class="steps">
+        <li><span class="step-num">1</span><div><strong>Activar antes de viajar:</strong> Tocá <strong>🌐 En línea</strong> arriba a la derecha. El programa descarga los últimos <strong>3 meses (90 días)</strong> de correos y adjuntos mostrando el porcentaje real. Si necesitás frenarlo, tocá el mismo botón (<strong>⏳ Preparando % • ✕</strong>).</div></li>
+        <li><span class="step-num">2</span><div><strong>Trabajar en Offline:</strong> Cuando termina, el botón cambia a <strong>✈️ MODO OFFLINE</strong> en naranja. Podés leer, buscar y redactar correos sin internet.</div></li>
+        <li><span class="step-num">3</span><div><strong>Envíos sin conexión o corte de red:</strong> Si enviás un mail sin internet (o se corta la red justo al enviar), se guarda en SQLite y aparece el contador <strong>📤 1</strong>. Al volver a estar en línea, se envía automáticamente.</div></li>
+      </ul>
+      <div class="stage">
+        <div class="stage-hdr"><span>Animación — Preparación Offline y Bandeja de Salida</span><span class="stage-badge" id="offPhaseTxt">Descargando 3 meses...</span></div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+          <span class="ui-btn">🌐 En línea</span>
+          <span>➔</span>
+          <span class="ui-btn blue">⏳ Preparando <span id="offPctTxt">45</span>% • ✕</span>
+          <span>➔</span>
+          <span class="ui-btn amber">✈️ MODO OFFLINE &nbsp; 📤 <span id="offQueueTxt">1</span></span>
+        </div>
+        <div class="prog-track"><div id="offProgFill" class="prog-fill" style="width:45%"></div></div>
+      </div>
+    </section>
+
+    <!-- 8 -->
+    <section id="sec-notas" data-search="notas sticky notes recordatorio alarma ver mail fijar colores backup exportar restaurar subrayar">
+      <h3>8. Sticky Notes (<code>📝 Notas</code>) vinculadas a Correos y Recordatorios</h3>
+      <p class="lead">Tus post-its de escritorio integrados dentro del correo: podés anotar pendientes sueltos, vincular notas a mails concretos, ponerles alarma y hacer backup.</p>
+      <ul class="steps">
+        <li><span class="step-num">1</span><div><strong>Crear una nota libre:</strong> Tocá <strong>📝 Notas</strong> (arriba a la derecha) y luego <strong>+ Nueva nota</strong>. Escribí título y contenido; se guarda automáticamente mientras tipeás.</div></li>
+        <li><span class="step-num">2</span><div><strong>Crear una nota desde un correo (<code>📝 + Nota</code>):</strong> Abrí cualquier mail y tocá <strong>📝 + Nota</strong> en la barra (o clic derecho en la lista → <em>Crear Sticky Note...</em>). <strong>Truco:</strong> si antes <strong>subrayás un párrafo con el mouse</strong>, la nota copia ese texto exacto en vez de todo el resumen.</div></li>
+        <li><span class="step-num">3</span><div><strong>Organizar por prioridad y color:</strong> Tocá el pin <strong>📌</strong> para fijar notas urgentes siempre arriba del panel, y usá los <strong>5 colores</strong> (🟡 🔵 🟢 🌸 🟣) para clasificar por tema. Arriba tenés un buscador para filtrar notas al instante.</div></li>
+        <li><span class="step-num">4</span><div><strong>Volver al mail o enviarlo:</strong> En las notas creadas desde un correo aparece el botón <strong>📧 Ver mail</strong> para abrir ese correo directo con 1 clic. También podés reenviar una nota por mail tocando el ícono de envío en su cabecera.</div></li>
+        <li><span class="step-num">5</span><div><strong>Alarma / Recordatorio (<code>⏰</code>):</strong> Elegí fecha y hora en el relojito inferior de la nota. Al llegar la hora, Putruele Mail dispara una <strong>notificación de Windows</strong> y enciende la <strong>baliza superior</strong>. Tocá <strong>✕</strong> junto a la hora para quitar la alarma.</div></li>
+        <li><span class="step-num">6</span><div><strong>Respaldo automático y pasar a otra PC:</strong> Todas tus notas se guardan en SQLite con auto-backup en tu PC. Con los botones <strong>Exportar</strong> y <strong>Restaurar</strong> abajo del panel podés llevarte todas tus notas a otra compu en un archivo <code>.json</code>.</div></li>
+      </ul>
+      <div class="stage">
+        <div class="stage-hdr"><span>Ejemplo interactivo — Probá fijar, cambiar color o simular alarma</span><span class="stage-badge" id="noteDemoStatus">Nota vinculada a correo</span></div>
+        <div class="grid-2" style="align-items:center;">
+          <div id="demoNote" class="note-mock">
+            <div class="note-mock-hdr">
+              <span><span id="notePinIcon">📌</span> Pago Transporte Cba</span>
+              <span style="display:flex;gap:5px;align-items:center;">
+                <span style="cursor:pointer" title="Fijar/Desfijar" onclick="toggleNotePin()">📌</span>
+                <span style="cursor:pointer" onclick="setNoteColor('#fef3c7','#fcd34d')">🟡</span>
+                <span style="cursor:pointer" onclick="setNoteColor('#e0f2fe','#7dd3fc')">🔵</span>
+                <span style="cursor:pointer" onclick="setNoteColor('#d1fae5','#6ee7b7')">🟢</span>
+                <span style="cursor:pointer" onclick="setNoteColor('#ffe4e6','#fda4af')">🌸</span>
+              </span>
+            </div>
+            <div style="font-size:11.5px;margin-bottom:8px;">De: Logística (02/12) — <em>"Confirmar transferencia antes de las 12 hs."</em></div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <span class="ui-btn" style="font-size:10.5px;padding:3px 9px;" onclick="document.getElementById('noteDemoStatus').textContent='✓ Abriendo correo original...'">📧 Ver mail</span>
+              <span class="ui-btn" style="font-size:10.5px;padding:3px 9px;" onclick="document.getElementById('noteDemoStatus').textContent='⏰ Alarma programada para las 10:00'">⏰ 04/12 10:00</span>
+            </div>
+          </div>
+          <div style="font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:8px;">
+            <div>Al cumplirse la hora de <strong>⏰</strong>, aparece arriba en el programa:</div>
+            <span class="ui-btn red beacon-pill" style="width:fit-content;">🚨 📝 Pago Transporte Cba • 10:00 <span style="background:rgba(255,255,255,0.25);padding:1px 7px;border-radius:999px;font-size:10px;">✓ Entendido</span></span>
+            <div style="font-size:11.5px;">Abajo del panel de Notas: <strong>💾 Exportar</strong> · <strong>📂 Restaurar</strong> · <span style="color:var(--green)">✓ Auto-backup</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 9 -->
+    <section id="sec-reglas" data-search="reglas automaticas filtros mover etiqueta">
+      <h3>9. Reglas Automáticas</h3>
+      <ul class="steps">
+        <li><span class="step-num">1</span><div><strong>Creación rápida:</strong> Hacé clic derecho sobre cualquier correo y elegí <em>"⚙️ Crear regla similar..."</em> (o entrá a <em>Configurar → Reglas</em>).</div></li>
+        <li><span class="step-num">2</span><div><strong>Condiciones y acciones:</strong> Definí si aplica a entrantes o salientes, filtrá por remitente/asunto/palabras y elegí si mover a etiqueta, marcar como leído, destacar o archivar automáticamente.</div></li>
+      </ul>
+    </section>
+
+    <!-- 10 -->
+    <section id="sec-herramientas" data-search="chat putruele bodegaputruele calendario baliza contactos tareas calculadora casio gemini">
+      <h3>10. Putruele Chat, Calendario (Baliza) y Barra Derecha</h3>
+      <ul class="steps">
+        <li><span class="step-num">1</span><div><strong>💬 Putruele Chat:</strong> Cambiá entre <em>Correo</em> y <em>Chat</em> arriba a la izquierda. Conversá en tiempo real con compañeros de <code>putruele.com.ar</code> y <code>bodegaputruele.com</code>, enviando textos, emojis, fotos o archivos.</div></li>
+        <li><span class="step-num">2</span><div><strong>📅 Calendario + Baliza:</strong> Lee todos tus calendarios de Google (OAuth 2.0) o link ICS. Entre 15 min antes y 5 min después del inicio de un evento, enciende la baliza roja pulsante arriba hasta que toques <strong>✓ Entendido</strong>.</div></li>
+        <li><span class="step-num">3</span><div><strong>Barra derecha:</strong> Acceso rápido a <strong>📅 Calendario</strong>, <strong>👤 Contactos y Grupos</strong>, <strong>✓ Tareas</strong>, <strong>Google Chat</strong>, <strong>Calculadora 3D Casio fx-90s</strong> y <strong>Gemini</strong>.</div></li>
+      </ul>
+      <div class="stage">
+        <div class="stage-hdr"><span>Animación — Baliza de Calendario y Notificación</span><span class="stage-badge">En vivo</span></div>
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+          <span class="ui-btn red beacon-pill">🚨 📅 Reunión Bodega • 10:30 <span style="background:rgba(255,255,255,0.25);padding:1px 7px;border-radius:999px;font-size:10px;">✓ Entendido</span></span>
+          <span class="ui-btn">📅 <span class="ping-wrap"><span class="ping-ring"></span><span class="ping-core"></span></span></span>
+          <span class="ui-btn green">💬 Chat <span style="background:#ef4444;color:#fff;padding:0 6px;border-radius:999px;font-size:10px;">1</span></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 11 -->
+    <section id="sec-temas" data-search="temas apariencia oscuro claro actualizaciones github">
+      <h3>11. Temas Visuales, Vistas y Actualizaciones Automáticas</h3>
+      <ul class="steps">
+        <li><span class="step-num">1</span><div><strong>Temas y diseño:</strong> Desde <em>Configurar → Apariencia</em> elegí entre 6 temas (Oscuro, Ejecutivo Azul, Slate Pro, Azul Outlook, Agro Verde, Arena Cálida) y 3 vistas (Gmail, Outlook derecha, Outlook abajo).</div></li>
+        <li><span class="step-num">2</span><div><strong>Actualizaciones:</strong> Al iniciar Putruele Mail, revisa si hay una versión nueva y te muestra un banner para actualizar en 1 clic sin perder configuraciones ni notas.</div></li>
+      </ul>
+    </section>
+  </main>
+
+  <script>
+    const searchInput = document.getElementById('searchInput');
+    const sections = Array.from(document.querySelectorAll('main section'));
+    const tocLinks = Array.from(document.querySelectorAll('#tocNav a'));
+
+    searchInput.addEventListener('input', () => {
+      const q = searchInput.value.trim().toLowerCase();
+      sections.forEach((sec) => {
+        const txt = (sec.innerText + ' ' + (sec.dataset.search || '')).toLowerCase();
+        sec.style.display = !q || txt.includes(q) ? '' : 'none';
+      });
+    });
+
+    const obs = new IntersectionObserver((entries) => {
+      entries.forEach((e) => {
+        if (e.isIntersecting) {
+          tocLinks.forEach((a) => a.classList.toggle('active', a.getAttribute('href') === '#' + e.target.id));
+        }
+      });
+    }, { rootMargin: '-20% 0px -70% 0px' });
+    sections.forEach((s) => obs.observe(s));
+
+    function toggleTree(id, chevId) {
+      const el = document.getElementById(id);
+      const ch = document.getElementById(chevId);
+      const isExp = el.classList.contains('expanded');
+      el.classList.toggle('expanded', !isExp);
+      el.classList.toggle('collapsed', isExp);
+      ch.classList.toggle('open', !isExp);
+    }
+
+    function simLabelRefresh() {
+      const badge = document.getElementById('lblSyncTxt');
+      badge.textContent = 'Actualizando desde Gmail...';
+      setTimeout(() => { badge.textContent = '✓ Etiquetas actualizadas (0.2s)'; }, 600);
+    }
+
+    let notePinned = true;
+    function toggleNotePin() {
+      notePinned = !notePinned;
+      document.getElementById('notePinIcon').textContent = notePinned ? '📌' : '📝';
+      document.getElementById('noteDemoStatus').textContent = notePinned ? '📌 Nota fijada arriba' : 'Nota sin fijar';
+    }
+
+    function setNoteColor(bg, border) {
+      const n = document.getElementById('demoNote');
+      n.style.background = bg;
+      n.style.borderColor = border;
+    }
+
+    let pct = 15;
+    setInterval(() => {
+      pct = pct >= 100 ? 10 : pct + 15;
+      const pctEl = document.getElementById('offPctTxt');
+      const barEl = document.getElementById('offProgFill');
+      const phaseEl = document.getElementById('offPhaseTxt');
+      const qEl = document.getElementById('offQueueTxt');
+      if (pctEl && barEl) {
+        pctEl.textContent = String(Math.min(100, pct));
+        barEl.style.width = `${Math.min(100, pct)}%`;
+        if (phaseEl && qEl) {
+          if (pct >= 95) {
+            phaseEl.textContent = '✓ Offline listo • Cola auto-envío activa';
+            qEl.textContent = '1';
+          } else {
+            phaseEl.textContent = 'Descargando últimos 3 meses...';
+            qEl.textContent = '0';
+          }
+        }
+      }
+    }, 950);
+  </script>
+</body>
+</html>

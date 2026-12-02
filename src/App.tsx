@@ -88,7 +88,7 @@ import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.24";
+const APP_VERSION = "0.1.25";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -1017,6 +1017,7 @@ export default function App() {
     {
       name: string;
       colWidths: number[];
+      colLabels?: string[];
       rows: {
         text: string;
         bg?: string;
@@ -1033,6 +1034,7 @@ export default function App() {
   >([]);
   const [activeSheetIdx, setActiveSheetIdx] = useState(0);
   const [excelVisibleRows, setExcelVisibleRows] = useState(120);
+  const [showHelp, setShowHelp] = useState(false);
   const excelTableContainerRef = useRef<HTMLDivElement | null>(null);
   const stickyNotifiedRef = useRef<Set<string>>(new Set());
 
@@ -1123,8 +1125,13 @@ export default function App() {
   }
   const [splashStage, setSplashStage] = useState<"visible" | "fading" | "hidden">("visible");
 
-  const [availableUpdate, setAvailableUpdate] = useState<{ version: string; body?: string; downloadAndInstall: () => Promise<void> } | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<{
+    version: string;
+    body?: string;
+    downloadAndInstall: (onProgress?: (pct: number) => void) => Promise<void>;
+  } | null>(null);
   const [updatingApp, setUpdatingApp] = useState(false);
+  const [updatePct, setUpdatePct] = useState<number | null>(null);
 
   async function runUpdateCheck(manual = false) {
     if (!isTauri()) {
@@ -1137,8 +1144,22 @@ export default function App() {
         setAvailableUpdate({
           version: update.version,
           body: update.body || undefined,
-          downloadAndInstall: async () => {
-            await update.downloadAndInstall();
+          downloadAndInstall: async (onProgress) => {
+            let downloaded = 0;
+            let total = 0;
+            await update.downloadAndInstall((event: any) => {
+              if (event?.event === "Started") {
+                total = Number(event?.data?.contentLength || 0);
+                onProgress?.(0);
+              } else if (event?.event === "Progress") {
+                downloaded += Number(event?.data?.chunkLength || 0);
+                if (total > 0) {
+                  onProgress?.(Math.min(99, Math.round((downloaded / total) * 100)));
+                }
+              } else if (event?.event === "Finished") {
+                onProgress?.(100);
+              }
+            });
           },
         });
       } else if (manual) {
@@ -1152,14 +1173,22 @@ export default function App() {
   async function handleInstallUpdate() {
     if (!availableUpdate || updatingApp) return;
     setUpdatingApp(true);
-    setProgressTask({ label: `Descargando actualización v${availableUpdate.version}...`, pct: 40 });
+    setUpdatePct(0);
+    setProgressTask({ label: `Descargando actualización v${availableUpdate.version}...`, pct: 10 });
     try {
-      await availableUpdate.downloadAndInstall();
+      await availableUpdate.downloadAndInstall((pct) => {
+        setUpdatePct(pct);
+        setProgressTask({
+          label: `Descargando v${availableUpdate.version} (${pct}%)...`,
+          pct: Math.max(10, pct),
+        });
+      });
       setProgressTask({ label: "Reiniciando Putruele Mail...", pct: 100 });
       await relaunchApp();
     } catch (e: any) {
       notify(`Error actualizando: ${e}`);
       setUpdatingApp(false);
+      setUpdatePct(null);
       setProgressTask(null);
     }
   }
@@ -1261,11 +1290,27 @@ export default function App() {
               : 0;
             const sheets = sheetsToParse.map((ws) => {
               const maxRows = Math.min(ws.actualRowCount || ws.rowCount || 1, 600);
-              const maxCols = Math.min(Math.max(ws.actualColumnCount || ws.columnCount || 1, 1), 35);
-              const colWidths = Array.from({ length: maxCols }, (_, idx) => {
-                const w = ws.getColumn(idx + 1)?.width;
+              const maxCols = Math.min(Math.max(ws.actualColumnCount || ws.columnCount || 1, 1), 40);
+              const colIdxToLetter = (idx1: number) => {
+                let s = "";
+                let n = idx1;
+                while (n > 0) {
+                  const rem = (n - 1) % 26;
+                  s = String.fromCharCode(65 + rem) + s;
+                  n = Math.floor((n - 1) / 26);
+                }
+                return s;
+              };
+              const visibleCols: number[] = [];
+              for (let c = 1; c <= maxCols; c++) {
+                if (!(ws.getColumn(c) as any)?.hidden) visibleCols.push(c);
+              }
+              const colsToUse = visibleCols.length > 0 ? visibleCols : Array.from({ length: maxCols }, (_, i) => i + 1);
+              const colWidths = colsToUse.map((c) => {
+                const w = ws.getColumn(c)?.width;
                 return w ? Math.min(260, Math.max(55, Math.round(w * 7.5))) : 95;
               });
+              const colLabels = colsToUse.map((c) => colIdxToLetter(c));
 
               const mergeMap = new Map<string, { rowSpan: number; colSpan: number }>();
               const skipSet = new Set<string>();
@@ -1315,7 +1360,7 @@ export default function App() {
                 if ((rowObj as any).hidden) continue;
                 const rowCells: (typeof rows)[number] = [];
                 let hasAny = false;
-                for (let c = 1; c <= maxCols; c++) {
+                for (const c of colsToUse) {
                   const key = `${r}:${c}`;
                   if (skipSet.has(key)) {
                     rowCells.push({ text: "", skip: true });
@@ -1374,52 +1419,148 @@ export default function App() {
                   rows.push(rowCells);
                 }
               }
-              return { name: ws.name, colWidths, rows: rows.length > 0 ? rows : [[{ text: "" }]] };
+              return { name: ws.name, colWidths, colLabels, rows: rows.length > 0 ? rows : [[{ text: "" }]] };
             });
             setExcelSheets(sheets);
             setActiveSheetIdx(resolvedActiveIdx);
             setExcelVisibleRows(120);
           } else {
-            const wb = XLSX.read(data.base64_data, { type: "base64", cellDates: true, cellNF: true });
+            const wb = XLSX.read(data.base64_data, {
+              type: "base64",
+              cellDates: true,
+              cellNF: true,
+              cellStyles: true,
+            });
             const rawActiveTab = Number((wb.Workbook?.Views?.[0] as any)?.activeTab ?? 0);
             const rawActiveName = wb.SheetNames[rawActiveTab];
             const wbSheetsMeta = wb.Workbook?.Sheets || [];
-            const visibleNames = wb.SheetNames.filter((n, idx) => {
+            const visibleNames = wb.SheetNames.filter((_, idx) => {
               const meta = wbSheetsMeta[idx] as any;
               return !meta?.Hidden;
             });
             const namesToParse = visibleNames.length > 0 ? visibleNames : wb.SheetNames;
             const resolvedIdx = rawActiveName ? Math.max(0, namesToParse.indexOf(rawActiveName)) : 0;
+            const colIdxToLetter = (idx0: number) => {
+              let s = "";
+              let n = idx0 + 1;
+              while (n > 0) {
+                const rem = (n - 1) % 26;
+                s = String.fromCharCode(65 + rem) + s;
+                n = Math.floor((n - 1) / 26);
+              }
+              return s;
+            };
+            const parseSjsColor = (c: any): string | undefined => {
+              if (!c) return undefined;
+              const rgb = c.rgb || c.argb;
+              if (typeof rgb === "string" && rgb.length >= 6) {
+                const hex = rgb.length === 8 ? rgb.slice(2) : rgb;
+                return `#${hex}`;
+              }
+              return undefined;
+            };
             const sheets = namesToParse.map((name) => {
               const ws = wb.Sheets[name];
+              const refRange = ws["!ref"] ? XLSX.utils.decode_range(ws["!ref"]) : { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
+              const maxR = Math.min(refRange.e.r, 599);
+              const maxC = Math.min(refRange.e.c, 39);
               const rowMeta = (ws["!rows"] || []) as { hidden?: boolean }[];
-              const rawRows = (
-                XLSX.utils.sheet_to_json<string[]>(ws, {
-                  header: 1,
-                  raw: false,
-                  dateNF: "dd/mm/yyyy",
-                  defval: "",
-                }) as string[][]
-              )
-                .filter((_, rIdx) => !rowMeta[rIdx]?.hidden)
-                .slice(0, 600);
-              let maxCol = 1;
-              for (const r of rawRows) {
-                for (let c = Math.min(r.length, 40) - 1; c >= 0; c--) {
-                  if (String(r[c] ?? "").trim() !== "") {
-                    if (c + 1 > maxCol) maxCol = c + 1;
-                    break;
+              const colMeta = (ws["!cols"] || []) as { hidden?: boolean; wpx?: number; wch?: number }[];
+              const visibleColIdxs: number[] = [];
+              for (let c = refRange.s.c; c <= maxC; c++) {
+                if (!colMeta[c]?.hidden) visibleColIdxs.push(c);
+              }
+              const colsToUse = visibleColIdxs.length > 0 ? visibleColIdxs : Array.from({ length: maxC - refRange.s.c + 1 }, (_, i) => refRange.s.c + i);
+              const colWidths = colsToUse.map((c) => {
+                const cm = colMeta[c];
+                if (cm?.wpx) return Math.min(260, Math.max(55, Math.round(cm.wpx)));
+                if (cm?.wch) return Math.min(260, Math.max(55, Math.round(cm.wch * 7.5)));
+                return 95;
+              });
+              const colLabels = colsToUse.map((c) => colIdxToLetter(c));
+
+              const sjsMerges = (ws["!merges"] || []) as XLSX.Range[];
+              const mergeMap = new Map<string, { rowSpan: number; colSpan: number }>();
+              const skipSet = new Set<string>();
+              for (const m of sjsMerges) {
+                mergeMap.set(`${m.s.r}:${m.s.c}`, {
+                  rowSpan: m.e.r - m.s.r + 1,
+                  colSpan: m.e.c - m.s.c + 1,
+                });
+                for (let rr = m.s.r; rr <= m.e.r; rr++) {
+                  for (let cc = m.s.c; cc <= m.e.c; cc++) {
+                    if (rr !== m.s.r || cc !== m.s.c) skipSet.add(`${rr}:${cc}`);
                   }
                 }
               }
-              const colLimit = Math.min(maxCol, 35);
-              const trimmedRows = rawRows
-                .map((r) => r.slice(0, colLimit).map((cell) => ({ text: String(cell ?? "") })))
-                .filter((r) => r.some((cell) => cell.text.trim() !== ""));
+
+              const rows: {
+                text: string;
+                bg?: string;
+                color?: string;
+                bold?: boolean;
+                italic?: boolean;
+                align?: "left" | "center" | "right";
+                border?: boolean;
+                colSpan?: number;
+                rowSpan?: number;
+                skip?: boolean;
+              }[][] = [];
+
+              for (let r = refRange.s.r; r <= maxR; r++) {
+                if (rowMeta[r]?.hidden) continue;
+                const rowCells: (typeof rows)[number] = [];
+                let hasAny = false;
+                for (const c of colsToUse) {
+                  const key = `${r}:${c}`;
+                  if (skipSet.has(key)) {
+                    rowCells.push({ text: "", skip: true });
+                    continue;
+                  }
+                  const addr = XLSX.utils.encode_cell({ r, c });
+                  const cell = ws[addr] as any;
+                  let text = "";
+                  if (cell) {
+                    if (cell.w !== undefined && cell.w !== null) {
+                      text = String(cell.w);
+                    } else if (cell.v instanceof Date) {
+                      const dd = String(cell.v.getDate()).padStart(2, "0");
+                      const mm = String(cell.v.getMonth() + 1).padStart(2, "0");
+                      const yy = cell.v.getFullYear();
+                      text = `${dd}/${mm}/${yy}`;
+                    } else if (cell.v !== undefined && cell.v !== null) {
+                      text = String(cell.v);
+                    }
+                  }
+                  const st = cell?.s || {};
+                  const bg = parseSjsColor(st.fgColor || st.fill?.fgColor);
+                  const color = parseSjsColor(st.font?.color);
+                  const alignRaw = st.alignment?.horizontal;
+                  const align =
+                    alignRaw === "center" || alignRaw === "right" || alignRaw === "left"
+                      ? alignRaw
+                      : undefined;
+                  const merge = mergeMap.get(key);
+                  if (text.trim() !== "" || bg) hasAny = true;
+                  rowCells.push({
+                    text,
+                    bg,
+                    color,
+                    bold: Boolean(st.font?.bold),
+                    italic: Boolean(st.font?.italic),
+                    align,
+                    border: Boolean(st.border),
+                    colSpan: merge?.colSpan,
+                    rowSpan: merge?.rowSpan,
+                  });
+                }
+                if (hasAny || r <= 4) rows.push(rowCells);
+              }
               return {
                 name,
-                colWidths: Array.from({ length: colLimit }, () => 100),
-                rows: trimmedRows.length > 0 ? trimmedRows : [[{ text: "" }]],
+                colWidths,
+                colLabels,
+                rows: rows.length > 0 ? rows : [[{ text: "" }]],
               };
             });
             setExcelSheets(sheets);
@@ -3593,6 +3734,15 @@ export default function App() {
                 {stickyNotes.length}
               </span>
             )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowHelp(true)}
+            title="Manual de Ayuda completo de Putruele Mail"
+            className="flex items-center gap-1 px-3 py-1.5 rounded-full border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-xs font-semibold transition cursor-pointer"
+          >
+            <span>❓</span>
+            <span className="hidden sm:inline">Ayuda</span>
           </button>
           <button
             onClick={() => setShowSettings(true)}
@@ -6797,7 +6947,7 @@ export default function App() {
                                   style={{ minWidth: colWidths[cIdx] ? `${colWidths[cIdx]}px` : "90px" }}
                                   className="px-2.5 py-1 border border-[#d1d5db] bg-[#f3f4f6] text-[11px] font-semibold text-center select-none"
                                 >
-                                  {colLabel(cIdx)}
+                                  {activeSheet?.colLabels?.[cIdx] || colLabel(cIdx)}
                                 </th>
                               ))}
                             </tr>
@@ -7189,6 +7339,37 @@ export default function App() {
         </div>
       )}
 
+      {showHelp && (
+        <div
+          className="fixed inset-0 z-[92] bg-black/75 flex items-center justify-center p-4"
+          onClick={() => setShowHelp(false)}
+        >
+          <div
+            className="w-full max-w-6xl h-[88vh] bg-[var(--card)] border border-[var(--border)] rounded-2xl shadow-2xl overflow-hidden flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-2.5 border-b border-[var(--border)] flex items-center justify-between bg-[var(--sidebar)]">
+              <div className="font-bold text-sm flex items-center gap-2">
+                <span>❓</span>
+                <span>Manual de Ayuda — Putruele Mail v{APP_VERSION}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHelp(false)}
+                className="px-2.5 py-1 rounded-lg border border-[var(--border)] hover:bg-[var(--secondary)] text-xs font-semibold cursor-pointer"
+              >
+                ✕ Cerrar
+              </button>
+            </div>
+            <iframe
+              src="/ayuda.html"
+              title="Manual de Ayuda Putruele Mail"
+              className="flex-1 w-full border-0 bg-[#0b1120]"
+            />
+          </div>
+        </div>
+      )}
+
       {availableUpdate && (
         <div className="fixed bottom-12 left-4 z-[66] w-80 bg-[var(--card)] border-2 border-emerald-500 rounded-2xl shadow-2xl p-3.5 text-xs space-y-2">
           <div className="flex items-start justify-between gap-2">
@@ -7207,10 +7388,30 @@ export default function App() {
           <button
             onClick={handleInstallUpdate}
             disabled={updatingApp}
-            className="w-full py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition disabled:opacity-60"
+            className="w-full py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition disabled:opacity-60 cursor-pointer"
           >
-            {updatingApp ? "Instalando y reiniciando..." : "Actualizar y reiniciar ahora"}
+            {updatingApp
+              ? updatePct !== null && updatePct < 100
+                ? `Descargando ${updatePct}%...`
+                : "Instalando y reiniciando..."
+              : "Actualizar y reiniciar ahora"}
           </button>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                const url = "https://github.com/putruele/putruele-mail-releases/releases/latest";
+                if (isTauri()) {
+                  openExternalUrl(url).catch(() => openPathInOs(url, false).catch(() => window.open(url, "_blank")));
+                } else {
+                  window.open(url, "_blank");
+                }
+              }}
+              className="text-[11px] text-[var(--primary)] hover:underline cursor-pointer"
+            >
+              Si se demora, descargar manual ↗
+            </button>
+          </div>
         </div>
       )}
 
