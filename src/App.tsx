@@ -88,7 +88,7 @@ import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.22";
+const APP_VERSION = "0.1.23";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -4273,8 +4273,8 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-2 relative">
-              <div className="hidden md:flex items-center gap-1 text-[var(--muted-foreground)]">
-                <span>
+              <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--background)] border border-[var(--border)] shadow-sm">
+                <span className="text-xs font-semibold tabular-nums px-1 text-[var(--foreground)]">
                   {filteredEmails.length > 0
                     ? `${safePage * PAGE_SIZE + 1}–${Math.min((safePage + 1) * PAGE_SIZE, filteredEmails.length)} de ${filteredEmails.length}`
                     : "0 elementos"}
@@ -4282,7 +4282,7 @@ export default function App() {
                 <button
                   onClick={() => setCurrentPage((p) => Math.max(0, p - 1))}
                   disabled={safePage === 0}
-                  className="px-1.5 py-0.5 rounded hover:bg-[var(--secondary)] disabled:opacity-30"
+                  className="w-7 h-7 rounded-full border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] hover:bg-[var(--secondary)] flex items-center justify-center text-sm font-bold text-[var(--foreground)] transition disabled:opacity-30 cursor-pointer"
                   title="Página anterior"
                 >
                   ‹
@@ -4290,7 +4290,7 @@ export default function App() {
                 <button
                   onClick={() => setCurrentPage((p) => Math.min(totalPages - 1, p + 1))}
                   disabled={safePage >= totalPages - 1}
-                  className="px-1.5 py-0.5 rounded hover:bg-[var(--secondary)] disabled:opacity-30"
+                  className="w-7 h-7 rounded-full border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] hover:bg-[var(--secondary)] flex items-center justify-center text-sm font-bold text-[var(--foreground)] transition disabled:opacity-30 cursor-pointer"
                   title="Página siguiente"
                 >
                   ›
@@ -6021,7 +6021,26 @@ export default function App() {
                       Iniciar sesión con Google (OAuth 2.0)
                     </button>
                     <div className="pt-2 border-t border-[var(--border)] space-y-2">
-                      <div className="text-[var(--muted-foreground)]">O usar Contraseña de Aplicación (16 dígitos) para prueba rápida:</div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[var(--muted-foreground)]">O usar Contraseña de Aplicación (16 dígitos) para prueba rápida:</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const url = "https://myaccount.google.com/apppasswords";
+                            if (isTauri()) {
+                              openExternalUrl(url).catch(() => openPathInOs(url, false).catch(() => window.open(url, "_blank")));
+                            } else {
+                              window.open(url, "_blank");
+                            }
+                          }}
+                          className="text-xs font-semibold text-[var(--primary)] hover:underline cursor-pointer"
+                        >
+                          Obtener clave de 16 dígitos ↗
+                        </button>
+                      </div>
+                      <div className="text-[11px] text-[var(--muted-foreground)]">
+                        Requisito: la cuenta debe tener activada la <strong>verificación en 2 pasos</strong> en Google.
+                      </div>
                       <input
                         type="password"
                         value={config.app_password}

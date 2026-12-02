@@ -79,6 +79,17 @@ pub fn resolve_imap_folder(session: &mut ImapSession, folder: &str) -> Result<St
     }
 
     if let Ok(list) = session.list(Some(""), Some("*")) {
+        if folder == "archived" {
+            for item in list.iter() {
+                let is_no_select = item.attributes().iter().any(|a| {
+                    matches!(a, imap::types::NameAttribute::NoSelect)
+                        || format!("{a:?}").to_lowercase().contains("noselect")
+                });
+                if !is_no_select && item.name().eq_ignore_ascii_case("archivados") {
+                    return Ok(item.name().to_string());
+                }
+            }
+        }
         for item in list.iter() {
             let is_no_select = item.attributes().iter().any(|a| {
                 matches!(a, imap::types::NameAttribute::NoSelect)
@@ -215,6 +226,15 @@ pub fn delete_label(cfg: &AccountConfig, label_name: &str) -> Result<(), String>
     Ok(())
 }
 
+fn quote_imap_mailbox(name: &str) -> String {
+    if name.starts_with('"') && name.ends_with('"') {
+        name.to_string()
+    } else {
+        let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{escaped}\"")
+    }
+}
+
 pub fn move_email_to_label(
     cfg: &AccountConfig,
     source_folder: &str,
@@ -224,11 +244,12 @@ pub fn move_email_to_label(
     let mut session = connect_imap(cfg)?;
     let resolved = resolve_imap_folder(&mut session, source_folder)?;
     let target = resolve_imap_folder(&mut session, target_label).unwrap_or_else(|_| target_label.to_string());
+    let quoted_target = quote_imap_mailbox(&target);
     session
         .select(&resolved)
         .map_err(|e| format!("Error seleccionando '{resolved}': {e}"))?;
     session
-        .uid_copy(uid.to_string(), &target)
+        .uid_copy(uid.to_string(), &quoted_target)
         .map_err(|e| format!("Error copiando a '{target}': {e}"))?;
     session
         .uid_store(uid.to_string(), "+FLAGS (\\Deleted)")
@@ -250,19 +271,25 @@ pub fn archive_emails_batch(cfg: &AccountConfig, source_folder: &str, uids: &[u3
     }
     let mut session = connect_imap(cfg)?;
     let resolved = resolve_imap_folder(&mut session, source_folder)?;
-    let archive_target = match resolve_imap_folder(&mut session, "Archivados") {
-        Ok(f) if f.eq_ignore_ascii_case("Archivados") => f,
-        _ => {
-            let _ = session.create("Archivados");
-            "Archivados".to_string()
-        }
+    let existing_archivados = session
+        .list(Some(""), Some("Archivados"))
+        .ok()
+        .and_then(|l| l.iter().next().map(|i| i.name().to_string()));
+    let archive_target = if let Some(name) = existing_archivados {
+        name
+    } else {
+        let _ = session.create("Archivados");
+        "Archivados".to_string()
     };
+    let quoted_archive = quote_imap_mailbox(&archive_target);
     session
         .select(&resolved)
         .map_err(|e| format!("Error seleccionando '{resolved}': {e}"))?;
     let uid_list = uids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
     if !resolved.eq_ignore_ascii_case(&archive_target) {
-        let _ = session.uid_copy(&uid_list, &archive_target);
+        session
+            .uid_copy(&uid_list, &quoted_archive)
+            .map_err(|e| format!("Error copiando a '{archive_target}': {e}"))?;
         session
             .uid_store(&uid_list, "+FLAGS (\\Deleted)")
             .map_err(|e| format!("Error archivando correo(s): {e}"))?;
@@ -291,9 +318,9 @@ pub fn delete_emails_batch(cfg: &AccountConfig, source_folder: &str, uids: &[u32
         || trash_folder.as_deref() == Some(resolved.as_str());
     if !is_already_trash {
         if let Some(ref tf) = trash_folder {
-            let _ = session.uid_copy(&uid_list, tf);
-        } else if session.uid_copy(&uid_list, "[Gmail]/Papelera").is_err() {
-            let _ = session.uid_copy(&uid_list, "[Gmail]/Trash");
+            let _ = session.uid_copy(&uid_list, &quote_imap_mailbox(tf));
+        } else if session.uid_copy(&uid_list, &quote_imap_mailbox("[Gmail]/Papelera")).is_err() {
+            let _ = session.uid_copy(&uid_list, &quote_imap_mailbox("[Gmail]/Trash"));
         }
     }
     session
