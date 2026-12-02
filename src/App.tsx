@@ -88,7 +88,7 @@ import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.26";
+const APP_VERSION = "0.1.27";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -311,11 +311,24 @@ export default function App() {
     return n >= 20 && n <= 82 ? n : 60;
   });
   const [activeTheme, setActiveTheme] = useState<string>(() => localStorage.getItem("pm_theme") || "gmail-dark");
-  const [sortMode, setSortMode] = useState<"newest" | "oldest" | "unread-first" | "attachments-first" | "sender-az" | "subject-az" | "by-month">(() => {
-    const v = localStorage.getItem("pm_sort_mode");
-    return v === "oldest" || v === "unread-first" || v === "attachments-first" || v === "sender-az" || v === "subject-az" || v === "by-month" ? v : "newest";
+  const [sortCriteria, setSortCriteria] = useState<string[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("pm_sort_criteria") || "null");
+      if (Array.isArray(saved) && saved.length > 0) return saved;
+    } catch {}
+    const legacy = localStorage.getItem("pm_sort_mode");
+    return legacy ? [legacy] : ["newest"];
   });
   const [showSortMenu, setShowSortMenu] = useState(false);
+  const [ctxLabelOpen, setCtxLabelOpen] = useState(false);
+  const dismissedBeaconsRef = useRef<Set<string>>((() => {
+    try {
+      const arr = JSON.parse(localStorage.getItem("pm_dismissed_beacons") || "[]");
+      return new Set(Array.isArray(arr) ? arr : []);
+    } catch {
+      return new Set();
+    }
+  })());
   const [initialSyncState, setInitialSyncState] = useState<{ pct: number; step: string } | null>(null);
   const [loadingMailDetail, setLoadingMailDetail] = useState(false);
   const [newMailAlert, setNewMailAlert] = useState<{ count: number; sender: string; subject: string; uid: number } | null>(null);
@@ -423,8 +436,8 @@ export default function App() {
   }
 
   useEffect(() => {
-    localStorage.setItem("pm_sort_mode", sortMode);
-  }, [sortMode]);
+    localStorage.setItem("pm_sort_criteria", JSON.stringify(sortCriteria));
+  }, [sortCriteria]);
   const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
 
   useEffect(() => {
@@ -670,6 +683,8 @@ export default function App() {
   const [advNotWords, setAdvNotWords] = useState("");
   const [advFolder, setAdvFolder] = useState<string>("current");
   const [advDateRange, setAdvDateRange] = useState<string>("any");
+  const [advDateFrom, setAdvDateFrom] = useState<string>("");
+  const [advDateTo, setAdvDateTo] = useState<string>("");
   const [advReadStatus, setAdvReadStatus] = useState<string>("all");
   const [advHasAttachment, setAdvHasAttachment] = useState<boolean>(false);
   const searchContainerRef = useRef<HTMLDivElement | null>(null);
@@ -682,6 +697,8 @@ export default function App() {
     Boolean(advNotWords.trim()) ||
     advFolder !== "current" ||
     advDateRange !== "any" ||
+    Boolean(advDateFrom) ||
+    Boolean(advDateTo) ||
     advReadStatus !== "all" ||
     advHasAttachment;
 
@@ -694,6 +711,8 @@ export default function App() {
     setAdvNotWords("");
     setAdvFolder("current");
     setAdvDateRange("any");
+    setAdvDateFrom("");
+    setAdvDateTo("");
     setAdvReadStatus("all");
     setAdvHasAttachment(false);
   }
@@ -1044,7 +1063,7 @@ export default function App() {
       for (const n of stickyNotes) {
         if (!n.remind_at) continue;
         const key = `${n.id}:${n.remind_at}`;
-        if (stickyNotifiedRef.current.has(key)) continue;
+        if (stickyNotifiedRef.current.has(key) || dismissedBeaconsRef.current.has(key)) continue;
         if (n.remind_at <= nowSec && nowSec - n.remind_at <= 3600) {
           stickyNotifiedRef.current.add(key);
           const title = n.title.trim() || "Recordatorio de Nota";
@@ -1763,7 +1782,7 @@ export default function App() {
         const nowSec = Math.floor(Date.now() / 1000);
         for (const ev of events) {
           const diffMin = Math.round((ev.start_ts - nowSec) / 60);
-          if (diffMin >= -5 && diffMin <= 15 && !notifiedIcsRef.current.has(ev.uid)) {
+          if (diffMin >= -5 && diffMin <= 15 && !notifiedIcsRef.current.has(ev.uid) && !dismissedBeaconsRef.current.has(ev.uid)) {
             notifiedIcsRef.current.add(ev.uid);
             const whenTxt = diffMin <= 0 ? "Ahora" : `en ${diffMin} min`;
             setCalendarBeacon({ id: ev.uid, title: ev.summary, whenTxt });
@@ -1795,7 +1814,7 @@ export default function App() {
           if (!ev.start_ts || ev.start_ts <= 0) continue;
           const diffMin = Math.round((ev.start_ts - nowSec) / 60);
           const key = `oauth_${ev.id}_${ev.start_ts}`;
-          if (diffMin >= -5 && diffMin <= 15 && !notifiedIcsRef.current.has(key)) {
+          if (diffMin >= -5 && diffMin <= 15 && !notifiedIcsRef.current.has(key) && !dismissedBeaconsRef.current.has(key)) {
             notifiedIcsRef.current.add(key);
             const whenTxt = diffMin <= 0 ? "Ahora" : `en ${diffMin} min`;
             setCalendarBeacon({ id: key, title: ev.title, whenTxt });
@@ -2299,6 +2318,14 @@ export default function App() {
         : advDateRange === "365d"
         ? nowSec - 365 * 86400
         : 0;
+    const customFromTs =
+      advDateRange === "custom" && advDateFrom
+        ? Math.floor(new Date(`${advDateFrom}T00:00:00`).getTime() / 1000)
+        : 0;
+    const customToTs =
+      advDateRange === "custom" && advDateTo
+        ? Math.floor(new Date(`${advDateTo}T23:59:59`).getTime() / 1000)
+        : 0;
 
     const list = base.filter((e) => {
       if (advFolder === "current") {
@@ -2315,6 +2342,8 @@ export default function App() {
       }
 
       if (dateCutoff > 0 && e.timestamp < dateCutoff) return false;
+      if (customFromTs > 0 && e.timestamp < customFromTs) return false;
+      if (customToTs > 0 && e.timestamp > customToTs) return false;
       if (advReadStatus === "unread" && !e.unread) return false;
       if (advReadStatus === "read" && e.unread) return false;
       if (advReadStatus === "starred" && !e.starred) return false;
@@ -2341,30 +2370,37 @@ export default function App() {
 
       return true;
     });
+    const monthKey = (ts: number) => {
+      if (!ts) return 0;
+      const d = new Date(ts * 1000);
+      return d.getFullYear() * 12 + d.getMonth();
+    };
+    const oldestDir = sortCriteria.includes("oldest");
     return [...list].sort((a, b) => {
-      if (sortMode === "oldest") return a.timestamp - b.timestamp;
-      if (sortMode === "unread-first") {
-        if (a.unread !== b.unread) return a.unread ? -1 : 1;
-        return b.timestamp - a.timestamp;
+      for (const crit of sortCriteria) {
+        if (crit === "by-month") {
+          const ma = monthKey(a.timestamp);
+          const mb = monthKey(b.timestamp);
+          if (ma !== mb) return oldestDir ? ma - mb : mb - ma;
+        } else if (crit === "unread-first") {
+          if (a.unread !== b.unread) return a.unread ? -1 : 1;
+        } else if (crit === "attachments-first") {
+          const aa = a.has_attachments || a.attachments.length > 0 ? 1 : 0;
+          const bb = b.has_attachments || b.attachments.length > 0 ? 1 : 0;
+          if (aa !== bb) return bb - aa;
+        } else if (crit === "sender-az") {
+          const cmp = (a.from_name || a.from_email).localeCompare(b.from_name || b.from_email);
+          if (cmp !== 0) return cmp;
+        } else if (crit === "subject-az") {
+          const cmp = a.subject.localeCompare(b.subject);
+          if (cmp !== 0) return cmp;
+        } else if (crit === "oldest") {
+          if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
+        } else if (crit === "newest") {
+          if (a.timestamp !== b.timestamp) return b.timestamp - a.timestamp;
+        }
       }
-      if (sortMode === "attachments-first") {
-        const aa = a.has_attachments || a.attachments.length > 0 ? 1 : 0;
-        const bb = b.has_attachments || b.attachments.length > 0 ? 1 : 0;
-        if (aa !== bb) return bb - aa;
-        return b.timestamp - a.timestamp;
-      }
-      if (sortMode === "sender-az") {
-        const cmp = (a.from_name || a.from_email).localeCompare(b.from_name || b.from_email);
-        return cmp !== 0 ? cmp : b.timestamp - a.timestamp;
-      }
-      if (sortMode === "subject-az") {
-        const cmp = a.subject.localeCompare(b.subject);
-        return cmp !== 0 ? cmp : b.timestamp - a.timestamp;
-      }
-      if (sortMode === "by-month") {
-        return b.timestamp - a.timestamp;
-      }
-      return b.timestamp - a.timestamp;
+      return oldestDir ? a.timestamp - b.timestamp : b.timestamp - a.timestamp;
     });
   }, [
     emails,
@@ -2375,7 +2411,7 @@ export default function App() {
     searchQuery,
     searchInAttachments,
     attMatchedUids,
-    sortMode,
+    sortCriteria,
     advFrom,
     advTo,
     advSubject,
@@ -2383,25 +2419,31 @@ export default function App() {
     advNotWords,
     advFolder,
     advDateRange,
+    advDateFrom,
+    advDateTo,
     advReadStatus,
     advHasAttachment,
     hasActiveAdvFilters,
   ]);
 
   function getGroupLabel(m: EmailRecord): string | null {
-    if (sortMode === "sender-az") {
-      return `👤 ${m.from_name || m.from_email || "(Sin remitente)"}`;
+    const parts: string[] = [];
+    for (const crit of sortCriteria) {
+      if (crit === "by-month") {
+        if (!m.timestamp) {
+          parts.push("📅 Sin fecha");
+        } else {
+          const d = new Date(m.timestamp * 1000);
+          const label = d.toLocaleDateString("es-AR", { month: "long", year: "numeric" });
+          parts.push(`📅 ${label.charAt(0).toUpperCase() + label.slice(1)}`);
+        }
+      } else if (crit === "sender-az") {
+        parts.push(`👤 ${m.from_name || m.from_email || "(Sin remitente)"}`);
+      } else if (crit === "unread-first") {
+        parts.push(m.unread ? "📩 Sin leer" : "✓ Leídos");
+      }
     }
-    if (sortMode === "unread-first") {
-      return m.unread ? "📩 Sin leer" : "✓ Leídos";
-    }
-    if (sortMode === "by-month") {
-      if (!m.timestamp) return "📅 Sin fecha";
-      const d = new Date(m.timestamp * 1000);
-      const label = d.toLocaleDateString("es-AR", { month: "long", year: "numeric" });
-      return `📅 ${label.charAt(0).toUpperCase() + label.slice(1)}`;
-    }
-    return null;
+    return parts.length > 0 ? parts.join(" • ") : null;
   }
 
   const selectedMail = useMemo(
@@ -2413,7 +2455,7 @@ export default function App() {
   const [currentPage, setCurrentPage] = useState(0);
   useEffect(() => {
     setCurrentPage(0);
-  }, [currentFolder, currentLabel, searchQuery, sortMode]);
+  }, [currentFolder, currentLabel, searchQuery, sortCriteria]);
 
   const totalPages = Math.max(1, Math.ceil(filteredEmails.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages - 1);
@@ -3571,8 +3613,32 @@ export default function App() {
                     <option value="30d">Último mes</option>
                     <option value="90d">Últimos 3 meses</option>
                     <option value="365d">Último año</option>
+                    <option value="custom">Rango personalizado (Desde / Hasta)</option>
                   </select>
                 </label>
+
+                {advDateRange === "custom" && (
+                  <div className="sm:col-span-2 grid grid-cols-2 gap-2">
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[var(--muted-foreground)]">Desde</span>
+                      <input
+                        type="date"
+                        value={advDateFrom}
+                        onChange={(e) => setAdvDateFrom(e.target.value)}
+                        className="px-2.5 py-1.5 rounded-lg bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] focus:border-[var(--primary)] focus:outline-none"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[var(--muted-foreground)]">Hasta</span>
+                      <input
+                        type="date"
+                        value={advDateTo}
+                        onChange={(e) => setAdvDateTo(e.target.value)}
+                        className="px-2.5 py-1.5 rounded-lg bg-[var(--background)] text-[var(--foreground)] border border-[var(--border)] focus:border-[var(--primary)] focus:outline-none"
+                      />
+                    </label>
+                  </div>
+                )}
 
                 <label className="flex flex-col gap-1">
                   <span className="text-[var(--muted-foreground)]">Estado</span>
@@ -3631,9 +3697,18 @@ export default function App() {
               </span>
               <button
                 type="button"
-                onClick={() => setCalendarBeacon(null)}
-                className="ml-1 px-1.5 py-0.5 rounded-full bg-white/20 hover:bg-white/30 text-[10px] font-extrabold transition"
-                title="Descartar aviso"
+                onClick={() => {
+                  if (calendarBeacon?.id) {
+                    dismissedBeaconsRef.current.add(calendarBeacon.id);
+                    try {
+                      const arr = Array.from(dismissedBeaconsRef.current).slice(-200);
+                      localStorage.setItem("pm_dismissed_beacons", JSON.stringify(arr));
+                    } catch {}
+                  }
+                  setCalendarBeacon(null);
+                }}
+                className="ml-1 px-1.5 py-0.5 rounded-full bg-white/20 hover:bg-white/30 text-[10px] font-extrabold transition cursor-pointer"
+                title="Descartar aviso permanentemente"
               >
                 ✓ Entendido
               </button>
@@ -4575,16 +4650,38 @@ export default function App() {
                   setShowViewMenu(false);
                   setShowSortMenu(!showSortMenu);
                 }}
-                className="px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)]"
-                title="Ordenar correos"
+                className={`px-2.5 py-1 rounded-lg border bg-[var(--background)] hover:border-[var(--primary)] flex items-center gap-1 ${
+                  sortCriteria.length > 1 || sortCriteria[0] !== "newest"
+                    ? "border-[var(--primary)] text-[var(--primary)] font-semibold"
+                    : "border-[var(--border)]"
+                }`}
+                title="Ordenar correos (podés combinar más de un criterio)"
               >
-                ⇅ Ordenar ▾
+                <span>⇅ Ordenar</span>
+                {sortCriteria.length > 1 && (
+                  <span className="px-1 rounded-full bg-[var(--primary)] text-[var(--primary-foreground)] text-[10px] font-bold">
+                    {sortCriteria.length}
+                  </span>
+                )}
+                <span>▾</span>
               </button>
               {showSortMenu && (
                 <div
                   onClick={(e) => e.stopPropagation()}
-                  className="absolute right-14 top-9 w-56 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-xl py-1.5 z-40 text-xs"
+                  className="absolute right-14 top-9 w-64 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-xl py-1.5 z-40 text-xs"
                 >
+                  <div className="px-3 py-1 text-[10px] text-[var(--muted-foreground)] border-b border-[var(--border)] mb-1 flex items-center justify-between">
+                    <span>Podés elegir varios en orden</span>
+                    {(sortCriteria.length > 1 || sortCriteria[0] !== "newest") && (
+                      <button
+                        type="button"
+                        onClick={() => setSortCriteria(["newest"])}
+                        className="text-[var(--primary)] hover:underline font-semibold"
+                      >
+                        ↺ Restablecer
+                      </button>
+                    )}
+                  </div>
                   {(
                     [
                       ["newest", "🕒 Más recientes primero"],
@@ -4595,21 +4692,37 @@ export default function App() {
                       ["sender-az", "👤 Remitente (A–Z)"],
                       ["subject-az", "🔤 Asunto (A–Z)"],
                     ] as const
-                  ).map(([mode, label]) => (
-                    <button
-                      key={mode}
-                      onClick={() => {
-                        setSortMode(mode);
-                        setShowSortMenu(false);
-                      }}
-                      className={`w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)] flex items-center justify-between ${
-                        sortMode === mode ? "text-[var(--primary)] font-semibold" : ""
-                      }`}
-                    >
-                      <span>{label}</span>
-                      {sortMode === mode && <span>✓</span>}
-                    </button>
-                  ))}
+                  ).map(([mode, label]) => {
+                    const orderIdx = sortCriteria.indexOf(mode);
+                    const active = orderIdx !== -1;
+                    return (
+                      <button
+                        key={mode}
+                        onClick={() => {
+                          setSortCriteria((prev) => {
+                            if (prev.includes(mode)) {
+                              const next = prev.filter((x) => x !== mode);
+                              return next.length > 0 ? next : ["newest"];
+                            }
+                            let base = [...prev];
+                            if (mode === "newest") base = base.filter((x) => x !== "oldest");
+                            if (mode === "oldest") base = base.filter((x) => x !== "newest");
+                            return [...base, mode];
+                          });
+                        }}
+                        className={`w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)] flex items-center justify-between gap-2 ${
+                          active ? "text-[var(--primary)] font-semibold" : ""
+                        }`}
+                      >
+                        <span>{label}</span>
+                        {active && (
+                          <span className="px-1.5 py-0.2 rounded-full bg-[var(--primary)]/20 text-[var(--primary)] text-[10px] font-bold">
+                            {orderIdx + 1}°
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
               <button
@@ -6780,19 +6893,57 @@ export default function App() {
           style={{ left: ctxMenu.x, top: ctxMenu.y }}
           onClick={(e) => e.stopPropagation()}
         >
-          <button onClick={() => { setComposeTo(ctxMenu.mail.from_email); setComposeSubject("Re: " + ctxMenu.mail.subject); setComposeOpen(true); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">↩️ Responder</button>
-          <button onClick={() => { handleReplyAll(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">↩️👥 Responder a todos</button>
-          <button onClick={() => { handleForward(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">↪️ Reenviar</button>
-          <button onClick={() => { handleForwardAsAttachment(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">📎 Reenviar como adjunto</button>
-          <button onClick={() => { createNoteFromMail(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-amber-500/15 text-amber-500 font-semibold">📝 Crear Sticky Note...</button>
+          <button onClick={() => { setComposeTo(ctxMenu.mail.from_email); setComposeSubject("Re: " + ctxMenu.mail.subject); setComposeOpen(true); setCtxMenu(null); setCtxLabelOpen(false); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">↩️ Responder</button>
+          <button onClick={() => { handleReplyAll(ctxMenu.mail); setCtxMenu(null); setCtxLabelOpen(false); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">↩️👥 Responder a todos</button>
+          <button onClick={() => { handleForward(ctxMenu.mail); setCtxMenu(null); setCtxLabelOpen(false); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">↪️ Reenviar</button>
+          <button onClick={() => { handleForwardAsAttachment(ctxMenu.mail); setCtxMenu(null); setCtxLabelOpen(false); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">📎 Reenviar como adjunto</button>
+          <button onClick={() => { createNoteFromMail(ctxMenu.mail); setCtxMenu(null); setCtxLabelOpen(false); }} className="w-full text-left px-3 py-2 hover:bg-amber-500/15 text-amber-500 font-semibold">📝 Crear Sticky Note...</button>
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setCtxLabelOpen((v) => !v)}
+              className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)] flex items-center justify-between"
+            >
+              <span>🏷️ Mover a etiqueta</span>
+              <span>{ctxLabelOpen ? "▾" : "▸"}</span>
+            </button>
+            {ctxLabelOpen && (
+              <div className="mx-2 my-1 max-h-44 overflow-y-auto rounded-lg bg-[var(--background)] border border-[var(--border)] py-1">
+                {labels.filter((l) => l.synced).length === 0 ? (
+                  <div className="px-2.5 py-1.5 text-[11px] text-[var(--muted-foreground)]">Sin etiquetas sincronizadas</div>
+                ) : (
+                  labels
+                    .filter((l) => l.synced)
+                    .sort((a, b) => a.name.localeCompare(b.name, "es", { sensitivity: "base" }))
+                    .map((l) => (
+                      <button
+                        key={l.id}
+                        type="button"
+                        onClick={() => {
+                          handleMoveToLabel(ctxMenu.mail.uid, l.id);
+                          setCtxMenu(null);
+                          setCtxLabelOpen(false);
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 hover:bg-[var(--secondary)] flex items-center gap-2 truncate"
+                        title={l.name}
+                      >
+                        <span className="w-2 h-2 rounded-full shrink-0" style={{ background: labelPrefs[l.id]?.color || l.color }} />
+                        <span className="truncate">{l.name}</span>
+                      </button>
+                    ))
+                )}
+              </div>
+            )}
+          </div>
           {!currentLabel && currentFolder === "spam" ? (
-            <button onClick={() => { handleNotSpam(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-emerald-600/20 text-emerald-400 font-semibold">✓ No es spam</button>
+            <button onClick={() => { handleNotSpam(ctxMenu.mail); setCtxMenu(null); setCtxLabelOpen(false); }} className="w-full text-left px-3 py-2 hover:bg-emerald-600/20 text-emerald-400 font-semibold">✓ No es spam</button>
           ) : (
-            <button onClick={() => { handleMarkAsSpam(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-amber-500/15 text-amber-400">🚫 Marcar como Spam</button>
+            <button onClick={() => { handleMarkAsSpam(ctxMenu.mail); setCtxMenu(null); setCtxLabelOpen(false); }} className="w-full text-left px-3 py-2 hover:bg-amber-500/15 text-amber-400">🚫 Marcar como Spam</button>
           )}
-          <button onClick={() => { handleArchive(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">📦 Archivar</button>
-          <button onClick={() => { handleDelete(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)] text-[var(--error)]">🗑️ Eliminar</button>
-          <button onClick={() => { exportEml(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">💾 Guardar (.eml)</button>
+          <button onClick={() => { handleArchive(ctxMenu.mail); setCtxMenu(null); setCtxLabelOpen(false); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">📦 Archivar</button>
+          <button onClick={() => { handleDelete(ctxMenu.mail); setCtxMenu(null); setCtxLabelOpen(false); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)] text-[var(--error)]">🗑️ Eliminar</button>
+          <button onClick={() => { handlePrintMail(ctxMenu.mail); setCtxMenu(null); setCtxLabelOpen(false); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">🖨️ Imprimir</button>
+          <button onClick={() => { exportEml(ctxMenu.mail); setCtxMenu(null); setCtxLabelOpen(false); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">💾 Guardar (.eml)</button>
           <button
             onClick={() => {
               setRulePrefill({

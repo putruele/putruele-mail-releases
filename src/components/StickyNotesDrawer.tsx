@@ -74,21 +74,25 @@ export function StickyNotesDrawer({
   notify,
 }: StickyNotesDrawerProps) {
   const [filter, setFilter] = useState("");
+  const [colorFilter, setColorFilter] = useState<string>("all");
+  const [compactMode, setCompactMode] = useState<boolean>(false);
+  const [expandedNoteIds, setExpandedNoteIds] = useState<Record<string, boolean>>({});
 
   const sortedNotes = useMemo(() => {
     const q = filter.trim().toLowerCase();
     return [...notes]
       .filter(
         (n) =>
-          !q ||
-          n.title.toLowerCase().includes(q) ||
-          n.content.toLowerCase().includes(q)
+          (colorFilter === "all" || n.color === colorFilter) &&
+          (!q ||
+            n.title.toLowerCase().includes(q) ||
+            n.content.toLowerCase().includes(q))
       )
       .sort((a, b) => {
         if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
         return b.updated_at - a.updated_at;
       });
-  }, [notes, filter]);
+  }, [notes, filter, colorFilter]);
 
   function handleCreate() {
     const now = Math.floor(Date.now() / 1000);
@@ -177,8 +181,8 @@ export function StickyNotesDrawer({
         </div>
       </div>
 
-      {/* Search */}
-      <div className="p-2.5 border-b border-[var(--border)]">
+      {/* Search & Filters */}
+      <div className="p-2.5 border-b border-[var(--border)] space-y-2">
         <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)]">
           <Search className="w-3.5 h-3.5 text-[var(--muted-foreground)] shrink-0" />
           <input
@@ -196,6 +200,40 @@ export function StickyNotesDrawer({
             </button>
           )}
         </div>
+        <div className="flex items-center justify-between gap-2 text-[11px]">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setColorFilter("all")}
+              className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold cursor-pointer ${
+                colorFilter === "all"
+                  ? "bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]"
+                  : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              }`}
+            >
+              Todas
+            </button>
+            {NOTE_COLORS.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => setColorFilter(colorFilter === c.id ? "all" : c.id)}
+                title={`Filtrar: ${c.label}`}
+                className={`w-3.5 h-3.5 rounded-full ${c.dot} border cursor-pointer transition ${
+                  colorFilter === c.id ? "ring-2 ring-[var(--primary)] scale-110 border-white" : "border-black/30 opacity-80 hover:opacity-100"
+                }`}
+              />
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => setCompactMode((v) => !v)}
+            className="px-2 py-0.5 rounded-full border border-[var(--border)] hover:border-[var(--primary)] text-[10px] font-semibold cursor-pointer"
+            title="Alternar entre vista compacta (solo títulos) y completa"
+          >
+            {compactMode ? "☷ Completa" : "☰ Compacta"}
+          </button>
+        </div>
       </div>
 
       {/* Notes List */}
@@ -209,12 +247,35 @@ export function StickyNotesDrawer({
             <div className="text-[11px] text-[var(--muted-foreground)]">
               {notes.length === 0
                 ? "Tocá '+ Nueva' para anotar recordatorios, teléfonos o datos rápidos."
-                : "Probá con otra palabra."}
+                : "Probá con otra palabra o color."}
             </div>
           </div>
         ) : (
           sortedNotes.map((note) => {
             const theme = NOTE_COLORS.find((c) => c.id === note.color) || NOTE_COLORS[0];
+            const isCompact = compactMode && !expandedNoteIds[note.id];
+            if (isCompact) {
+              return (
+                <div
+                  key={note.id}
+                  onClick={() => setExpandedNoteIds((p) => ({ ...p, [note.id]: true }))}
+                  className={`rounded-xl border ${theme.border} ${theme.card} px-3 py-2 shadow-sm flex items-center justify-between gap-2 cursor-pointer hover:brightness-95 transition`}
+                  title="Clic para expandir nota"
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {note.pinned && <span className="text-xs">📌</span>}
+                    <span className="text-xs font-bold truncate">
+                      {note.title.trim() || note.content.split("\n")[0] || "(Sin título)"}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0 text-[10px] text-slate-600">
+                    {note.remind_at && <span>⏰</span>}
+                    {note.mail_uid && <span>📧</span>}
+                    <span>▾</span>
+                  </div>
+                </div>
+              );
+            }
             return (
               <div
                 key={note.id}
@@ -222,6 +283,16 @@ export function StickyNotesDrawer({
               >
                 <div className={`px-2.5 py-1.5 border-b ${theme.headerBg} flex items-center justify-between gap-1`}>
                   <div className="flex items-center gap-1">
+                    {compactMode && (
+                      <button
+                        type="button"
+                        onClick={() => setExpandedNoteIds((p) => ({ ...p, [note.id]: false }))}
+                        className="px-1 text-[10px] font-bold text-slate-700 hover:bg-black/10 rounded"
+                        title="Contraer nota"
+                      >
+                        ▴
+                      </button>
+                    )}
                     {NOTE_COLORS.map((c) => (
                       <button
                         key={c.id}
