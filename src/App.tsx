@@ -88,7 +88,7 @@ import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.32";
+const APP_VERSION = "0.1.34";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -1692,7 +1692,11 @@ export default function App() {
     }
   }
 
-  async function applyRulesToIncoming(targetMails: EmailRecord[], rulesOverride?: MailRule[]) {
+  async function applyRulesToIncoming(
+    targetMails: EmailRecord[],
+    rulesOverride?: MailRule[],
+    folderName = "inbox"
+  ) {
     const activeRules = (rulesOverride || config.rules || []).filter(
       (r) => r.enabled && (r.scope === "incoming" || r.scope === "both")
     );
@@ -1711,22 +1715,24 @@ export default function App() {
         if (!fromOk || !toOk || !subjOk || !attOk) continue;
         applied += 1;
         if (r.mark_read && m.unread) {
-          setUnread("inbox", m.uid, false).catch(() => {});
+          await setUnread(folderName, m.uid, false).catch(() => {});
           setEmails((prev) => prev.map((x) => (x.uid === m.uid ? { ...x, unread: false } : x)));
         }
         if (r.star && !m.starred) {
-          setStarred("inbox", m.uid, true).catch(() => {});
+          await setStarred(folderName, m.uid, true).catch(() => {});
           setEmails((prev) => prev.map((x) => (x.uid === m.uid ? { ...x, starred: true } : x)));
         }
         if (r.label_id) {
-          moveEmailToLabel("inbox", m.uid, r.label_id).catch(() => {});
+          await moveEmailToLabel(folderName, m.uid, r.label_id).catch(() => {});
         }
         if (r.delete_msg) {
-          deleteEmailsBatch("inbox", [m.uid]).catch(() => {});
+          await deleteEmailsBatch(folderName, [m.uid]).catch(() => {});
           setEmails((prev) => prev.filter((x) => x.uid !== m.uid));
+          break;
         } else if (r.archive) {
-          archiveEmailsBatch("inbox", [m.uid]).catch(() => {});
+          await archiveEmailsBatch(folderName, [m.uid]).catch(() => {});
           setEmails((prev) => prev.filter((x) => x.uid !== m.uid));
+          break;
         }
       }
     }
@@ -6882,7 +6888,7 @@ export default function App() {
                   setConfig({ ...config, rules: nextRules });
                 }}
                 onApplyNow={async (rule) => {
-                  await applyRulesToIncoming(emails, [{ ...rule, enabled: true }]);
+                  await applyRulesToIncoming(emails, [{ ...rule, enabled: true }], currentLabel || currentFolder);
                   notify(`✓ Regla "${rule.name}" aplicada sobre los correos visibles`);
                 }}
               />

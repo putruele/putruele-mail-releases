@@ -583,18 +583,20 @@ pub fn fetch_emails(
                     }
                     sub_end = sub_start - 1;
                 }
-                if !any_ok && records.is_empty() {
+                if !any_ok {
                     return Err(format!("Error descargando correos: {e}"));
                 }
             }
         }
 
-        let all_older_than_margin = cutoff.map_or(false, |c| {
-            !chunk_records.is_empty()
-                && chunk_records
-                    .iter()
-                    .all(|r| r.timestamp > 0 && r.timestamp < c - 7 * 86400)
-        });
+        let allow_early_stop = matches!(folder.to_lowercase().as_str(), "inbox" | "sent");
+        let all_older_than_margin = allow_early_stop
+            && cutoff.map_or(false, |c| {
+                !chunk_records.is_empty()
+                    && chunk_records
+                        .iter()
+                        .all(|r| r.timestamp > 0 && r.timestamp < c - 7 * 86400)
+            });
 
         records.extend(chunk_records);
 
