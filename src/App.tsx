@@ -88,7 +88,7 @@ import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.28";
+const APP_VERSION = "0.1.29";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -4505,7 +4505,7 @@ export default function App() {
                   const hay = `${m.from_email} ${m.from_name} ${m.subject}`.toLowerCase();
                   if (!/supabase|confirm|login|code|verific/i.test(hay)) continue;
                   const txt = `${m.subject} ${m.snippet} ${m.body_text}`;
-                  const match = txt.match(/\b(\d{6})\b/);
+                  const match = txt.match(/\b(\d{6,8})\b/);
                   if (match) return match[1];
                 }
                 return null;
@@ -4524,7 +4524,7 @@ export default function App() {
                       if (/supabase|confirm|login|code|verific/i.test(hay)) {
                         const full = await fetchEmailDetail("inbox", nm.uid);
                         const fullTxt = `${full.subject} ${full.snippet} ${full.body_text} ${full.body_html}`;
-                        const m6 = fullTxt.match(/\b(\d{6})\b/);
+                        const m6 = fullTxt.match(/\b(\d{6,8})\b/);
                         if (m6) return m6[1];
                       }
                     }

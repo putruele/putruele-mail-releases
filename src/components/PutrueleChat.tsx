@@ -761,14 +761,14 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
             {otpStep === "waiting" && (
               <div className="space-y-1">
                 <div className="text-[10px] text-[#cfd8dc]">
-                  Revisando tu bandeja automáticamente... o pegá el código de 6 dígitos:
+                  Revisando tu bandeja automáticamente... o pegá el código del correo:
                 </div>
                 <div className="flex gap-1">
                   <input
                     value={otpCode}
                     onChange={(e) => setOtpCode(e.target.value)}
                     onKeyDown={(e) => e.key === "Enter" && verifyOtpCode(otpCode)}
-                    placeholder="Código 6 dígitos"
+                    placeholder="Código de verificación"
                     className="flex-1 px-2 py-1 rounded bg-[#2a3942] text-xs text-[#e9edef] focus:outline-none"
                   />
                   <button
