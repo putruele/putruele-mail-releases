@@ -58,6 +58,10 @@ pub fn init_db() -> Result<Connection, String> {
         ",
     )
     .map_err(|e| format!("Error creando tablas SQLite: {e}"))?;
+    let _ = conn.execute("ALTER TABLE sticky_notes ADD COLUMN mail_uid INTEGER", []);
+    let _ = conn.execute("ALTER TABLE sticky_notes ADD COLUMN mail_folder TEXT", []);
+    let _ = conn.execute("ALTER TABLE sticky_notes ADD COLUMN mail_subject TEXT", []);
+    let _ = conn.execute("ALTER TABLE sticky_notes ADD COLUMN remind_at INTEGER", []);
     Ok(conn)
 }
 
@@ -386,7 +390,7 @@ fn notes_backup_path() -> PathBuf {
 
 fn mirror_notes_backup(conn: &Connection) {
     if let Ok(mut stmt) = conn.prepare(
-        "SELECT id, title, content, color, pinned, updated_at FROM sticky_notes ORDER BY pinned DESC, updated_at DESC",
+        "SELECT id, title, content, color, pinned, updated_at, mail_uid, mail_folder, mail_subject, remind_at FROM sticky_notes ORDER BY pinned DESC, updated_at DESC",
     ) {
         if let Ok(rows) = stmt.query_map([], |row| {
             Ok(crate::models::StickyNote {
@@ -396,6 +400,10 @@ fn mirror_notes_backup(conn: &Connection) {
                 color: row.get(3)?,
                 pinned: row.get::<_, i64>(4)? != 0,
                 updated_at: row.get(5)?,
+                mail_uid: row.get(6).ok(),
+                mail_folder: row.get(7).ok(),
+                mail_subject: row.get(8).ok(),
+                remind_at: row.get(9).ok(),
             })
         }) {
             let mut list = Vec::new();
@@ -414,7 +422,7 @@ fn mirror_notes_backup(conn: &Connection) {
 pub fn load_sticky_notes() -> Result<Vec<crate::models::StickyNote>, String> {
     let conn = init_db()?;
     let mut stmt = conn
-        .prepare("SELECT id, title, content, color, pinned, updated_at FROM sticky_notes ORDER BY pinned DESC, updated_at DESC")
+        .prepare("SELECT id, title, content, color, pinned, updated_at, mail_uid, mail_folder, mail_subject, remind_at FROM sticky_notes ORDER BY pinned DESC, updated_at DESC")
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([], |row| {
@@ -425,6 +433,10 @@ pub fn load_sticky_notes() -> Result<Vec<crate::models::StickyNote>, String> {
                 color: row.get(3)?,
                 pinned: row.get::<_, i64>(4)? != 0,
                 updated_at: row.get(5)?,
+                mail_uid: row.get(6).ok(),
+                mail_folder: row.get(7).ok(),
+                mail_subject: row.get(8).ok(),
+                remind_at: row.get(9).ok(),
             })
         })
         .map_err(|e| e.to_string())?;
@@ -440,9 +452,20 @@ pub fn load_sticky_notes() -> Result<Vec<crate::models::StickyNote>, String> {
 pub fn save_sticky_note(note: &crate::models::StickyNote) -> Result<(), String> {
     let conn = init_db()?;
     conn.execute(
-        "INSERT INTO sticky_notes (id, title, content, color, pinned, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-         ON CONFLICT(id) DO UPDATE SET title = excluded.title, content = excluded.content, color = excluded.color, pinned = excluded.pinned, updated_at = excluded.updated_at",
-        params![note.id, note.title, note.content, note.color, if note.pinned { 1 } else { 0 }, note.updated_at],
+        "INSERT INTO sticky_notes (id, title, content, color, pinned, updated_at, mail_uid, mail_folder, mail_subject, remind_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(id) DO UPDATE SET title = excluded.title, content = excluded.content, color = excluded.color, pinned = excluded.pinned, updated_at = excluded.updated_at, mail_uid = excluded.mail_uid, mail_folder = excluded.mail_folder, mail_subject = excluded.mail_subject, remind_at = excluded.remind_at",
+        params![
+            note.id,
+            note.title,
+            note.content,
+            note.color,
+            if note.pinned { 1 } else { 0 },
+            note.updated_at,
+            note.mail_uid,
+            note.mail_folder,
+            note.mail_subject,
+            note.remind_at
+        ],
     )
     .map_err(|e| e.to_string())?;
     mirror_notes_backup(&conn);
@@ -462,9 +485,20 @@ pub fn import_sticky_notes(notes: &[crate::models::StickyNote]) -> Result<(), St
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     for note in notes {
         tx.execute(
-            "INSERT INTO sticky_notes (id, title, content, color, pinned, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(id) DO UPDATE SET title = excluded.title, content = excluded.content, color = excluded.color, pinned = excluded.pinned, updated_at = excluded.updated_at",
-            params![note.id, note.title, note.content, note.color, if note.pinned { 1 } else { 0 }, note.updated_at],
+            "INSERT INTO sticky_notes (id, title, content, color, pinned, updated_at, mail_uid, mail_folder, mail_subject, remind_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(id) DO UPDATE SET title = excluded.title, content = excluded.content, color = excluded.color, pinned = excluded.pinned, updated_at = excluded.updated_at, mail_uid = excluded.mail_uid, mail_folder = excluded.mail_folder, mail_subject = excluded.mail_subject, remind_at = excluded.remind_at",
+            params![
+                note.id,
+                note.title,
+                note.content,
+                note.color,
+                if note.pinned { 1 } else { 0 },
+                note.updated_at,
+                note.mail_uid,
+                note.mail_folder,
+                note.mail_subject,
+                note.remind_at
+            ],
         )
         .map_err(|e| e.to_string())?;
     }

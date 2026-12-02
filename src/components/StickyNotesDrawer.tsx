@@ -8,6 +8,7 @@ interface StickyNotesDrawerProps {
   onDeleteNote: (id: string) => void;
   onImportNotes: (notes: StickyNote[]) => void;
   onSendNoteByEmail: (subject: string, body: string) => void;
+  onOpenLinkedMail?: (folder: string, uid: number) => void;
   onClose: () => void;
   notify: (msg: string) => void;
 }
@@ -68,6 +69,7 @@ export function StickyNotesDrawer({
   onDeleteNote,
   onImportNotes,
   onSendNoteByEmail,
+  onOpenLinkedMail,
   onClose,
   notify,
 }: StickyNotesDrawerProps) {
@@ -300,6 +302,59 @@ export function StickyNotesDrawer({
                     placeholder="Escribí tu anotación..."
                     className="w-full bg-transparent text-xs text-slate-800 placeholder:text-slate-500 focus:outline-none resize-y leading-relaxed"
                   />
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t border-black/10">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {note.mail_uid && note.mail_folder && onOpenLinkedMail && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenLinkedMail(note.mail_folder!, note.mail_uid!)}
+                          className="px-2 py-0.5 rounded-full bg-slate-900/10 hover:bg-slate-900/20 text-slate-900 text-[10px] font-bold transition cursor-pointer"
+                          title={note.mail_subject ? `Abrir correo: ${note.mail_subject}` : "Abrir correo vinculado"}
+                        >
+                          📧 Ver mail
+                        </button>
+                      )}
+                      <label className="inline-flex items-center gap-1 text-[10px] text-slate-700 cursor-pointer" title="Recordatorio opcional (avisa con baliza/notificación)">
+                        <span>⏰</span>
+                        <input
+                          type="datetime-local"
+                          value={
+                            note.remind_at
+                              ? new Date(note.remind_at * 1000 - new Date().getTimezoneOffset() * 60000)
+                                  .toISOString()
+                                  .slice(0, 16)
+                              : ""
+                          }
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const ts = val ? Math.floor(new Date(val).getTime() / 1000) : null;
+                            onSaveNote({
+                              ...note,
+                              remind_at: ts,
+                              updated_at: Math.floor(Date.now() / 1000),
+                            });
+                          }}
+                          className="bg-black/5 rounded px-1 py-0.5 text-[10px] text-slate-800 border border-black/10 focus:outline-none max-w-[125px]"
+                        />
+                        {note.remind_at && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSaveNote({
+                                ...note,
+                                remind_at: null,
+                                updated_at: Math.floor(Date.now() / 1000),
+                              })
+                            }
+                            className="text-red-700 font-bold hover:underline"
+                            title="Quitar recordatorio"
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </label>
+                    </div>
+                  </div>
                   <div className="text-[10px] text-slate-600 flex items-center justify-between pt-0.5">
                     <span>{note.pinned ? "📌 Fijada" : ""}</span>
                     <span>

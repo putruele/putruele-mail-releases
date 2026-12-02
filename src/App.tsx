@@ -88,7 +88,7 @@ import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.23";
+const APP_VERSION = "0.1.24";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -1033,6 +1033,94 @@ export default function App() {
   >([]);
   const [activeSheetIdx, setActiveSheetIdx] = useState(0);
   const [excelVisibleRows, setExcelVisibleRows] = useState(120);
+  const excelTableContainerRef = useRef<HTMLDivElement | null>(null);
+  const stickyNotifiedRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const checkNoteReminders = () => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      for (const n of stickyNotes) {
+        if (!n.remind_at) continue;
+        const key = `${n.id}:${n.remind_at}`;
+        if (stickyNotifiedRef.current.has(key)) continue;
+        if (n.remind_at <= nowSec && nowSec - n.remind_at <= 3600) {
+          stickyNotifiedRef.current.add(key);
+          const title = n.title.trim() || "Recordatorio de Nota";
+          const whenTxt = new Date(n.remind_at * 1000).toLocaleTimeString("es-AR", {
+            hour: "2-digit",
+            minute: "2-digit",
+          });
+          setCalendarBeacon({ id: key, title: `📝 ${title}`, whenTxt });
+          notify(`⏰ Nota: ${title}`);
+          if (isTauri()) {
+            sendNativeNotification(`📝 Recordatorio: ${title}`, n.content.slice(0, 120)).catch(() => {});
+          }
+        }
+      }
+    };
+    checkNoteReminders();
+    const iv = setInterval(checkNoteReminders, 30_000);
+    return () => clearInterval(iv);
+  }, [stickyNotes]);
+
+  function createNoteFromMail(mail: EmailRecord) {
+    let selectedText = "";
+    try {
+      selectedText = window.getSelection()?.toString().trim() || "";
+    } catch {}
+    const now = Math.floor(Date.now() / 1000);
+    const headerInfo = `De: ${mail.from_name || mail.from_email} (${mail.date_display})`;
+    const bodySnippet = selectedText || (mail.snippet || "").slice(0, 220);
+    const note: StickyNote = {
+      id: `note_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      title: mail.subject || "(Sin asunto)",
+      content: bodySnippet ? `${headerInfo}\n\n${bodySnippet}` : headerInfo,
+      color: "amber",
+      pinned: true,
+      updated_at: now,
+      mail_uid: mail.uid,
+      mail_folder: currentLabel || currentFolder,
+      mail_subject: mail.subject || "(Sin asunto)",
+      remind_at: null,
+    };
+    setStickyNotes((prev) => [note, ...prev]);
+    if (isTauri()) {
+      saveStickyNote(note).catch(() => {});
+    }
+    setShowNotes(true);
+    notify("📝 Nota creada y vinculada al correo");
+  }
+
+  async function openLinkedMail(folder: string, uid: number) {
+    const isStd = ["inbox", "starred", "sent", "drafts", "archived", "spam", "trash"].includes(folder);
+    if (isStd) {
+      setCurrentLabel(null);
+      setCurrentFolder(folder);
+    } else {
+      setCurrentLabel(folder);
+    }
+    setCurrentPage(0);
+    if (isTauri()) {
+      try {
+        const cached = await loadCachedFolder(folder);
+        if (cached.length > 0) setEmails(cached);
+        const target = cached.find((m) => m.uid === uid);
+        if (target) {
+          await handleOpenMail(target, true);
+          return;
+        }
+        const detail = await fetchEmailDetail(folder, uid);
+        setEmails((prev) => (prev.some((m) => m.uid === uid) ? prev : [detail, ...prev]));
+        setSelectedUid(uid);
+        setReadingFull(true);
+      } catch {
+        notify("No se pudo abrir el correo vinculado (probá sincronizar esa carpeta)");
+      }
+    } else {
+      setSelectedUid(uid);
+      setReadingFull(true);
+    }
+  }
   const [splashStage, setSplashStage] = useState<"visible" | "fading" | "hidden">("visible");
 
   const [availableUpdate, setAvailableUpdate] = useState<{ version: string; body?: string; downloadAndInstall: () => Promise<void> } | null>(null);
@@ -1162,8 +1250,17 @@ export default function App() {
             for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
             const wb = new ExcelJS.Workbook();
             await wb.xlsx.load(bytes.buffer);
-            const sheets = wb.worksheets.map((ws) => {
-              const maxRows = Math.min(ws.actualRowCount || ws.rowCount || 1, 400);
+            const rawActiveIdx = Number((wb.views?.[0] as any)?.activeTab ?? 0);
+            const rawActiveSheet = wb.worksheets[rawActiveIdx];
+            const visibleWorksheets = wb.worksheets.filter(
+              (ws) => (ws as any).state !== "hidden" && (ws as any).state !== "veryHidden"
+            );
+            const sheetsToParse = visibleWorksheets.length > 0 ? visibleWorksheets : wb.worksheets;
+            const resolvedActiveIdx = rawActiveSheet
+              ? Math.max(0, sheetsToParse.findIndex((ws) => ws.id === rawActiveSheet.id || ws.name === rawActiveSheet.name))
+              : 0;
+            const sheets = sheetsToParse.map((ws) => {
+              const maxRows = Math.min(ws.actualRowCount || ws.rowCount || 1, 600);
               const maxCols = Math.min(Math.max(ws.actualColumnCount || ws.columnCount || 1, 1), 35);
               const colWidths = Array.from({ length: maxCols }, (_, idx) => {
                 const w = ws.getColumn(idx + 1)?.width;
@@ -1215,6 +1312,7 @@ export default function App() {
 
               for (let r = 1; r <= maxRows; r++) {
                 const rowObj = ws.getRow(r);
+                if ((rowObj as any).hidden) continue;
                 const rowCells: (typeof rows)[number] = [];
                 let hasAny = false;
                 for (let c = 1; c <= maxCols; c++) {
@@ -1279,12 +1377,22 @@ export default function App() {
               return { name: ws.name, colWidths, rows: rows.length > 0 ? rows : [[{ text: "" }]] };
             });
             setExcelSheets(sheets);
-            setActiveSheetIdx(0);
+            setActiveSheetIdx(resolvedActiveIdx);
             setExcelVisibleRows(120);
           } else {
             const wb = XLSX.read(data.base64_data, { type: "base64", cellDates: true, cellNF: true });
-            const sheets = wb.SheetNames.map((name) => {
+            const rawActiveTab = Number((wb.Workbook?.Views?.[0] as any)?.activeTab ?? 0);
+            const rawActiveName = wb.SheetNames[rawActiveTab];
+            const wbSheetsMeta = wb.Workbook?.Sheets || [];
+            const visibleNames = wb.SheetNames.filter((n, idx) => {
+              const meta = wbSheetsMeta[idx] as any;
+              return !meta?.Hidden;
+            });
+            const namesToParse = visibleNames.length > 0 ? visibleNames : wb.SheetNames;
+            const resolvedIdx = rawActiveName ? Math.max(0, namesToParse.indexOf(rawActiveName)) : 0;
+            const sheets = namesToParse.map((name) => {
               const ws = wb.Sheets[name];
+              const rowMeta = (ws["!rows"] || []) as { hidden?: boolean }[];
               const rawRows = (
                 XLSX.utils.sheet_to_json<string[]>(ws, {
                   header: 1,
@@ -1292,7 +1400,9 @@ export default function App() {
                   dateNF: "dd/mm/yyyy",
                   defval: "",
                 }) as string[][]
-              ).slice(0, 400);
+              )
+                .filter((_, rIdx) => !rowMeta[rIdx]?.hidden)
+                .slice(0, 600);
               let maxCol = 1;
               for (const r of rawRows) {
                 for (let c = Math.min(r.length, 40) - 1; c >= 0; c--) {
@@ -1313,7 +1423,7 @@ export default function App() {
               };
             });
             setExcelSheets(sheets);
-            setActiveSheetIdx(0);
+            setActiveSheetIdx(resolvedIdx);
             setExcelVisibleRows(120);
           }
         } catch {
@@ -4249,6 +4359,7 @@ export default function App() {
                     <button onClick={() => handleReplyAll(selectedMail)} className="px-2 py-1 rounded hover:bg-[var(--secondary)]" title="Responder a todos">↩️👥 A todos</button>
                     <button onClick={() => handleForward(selectedMail)} className="px-2 py-1 rounded hover:bg-[var(--secondary)]" title="Reenviar">↪️ Reenviar</button>
                     <button onClick={() => handleForwardAsAttachment(selectedMail)} className="px-2 py-1 rounded hover:bg-[var(--secondary)]" title="Reenviar como adjunto">📎 Reenviar como adjunto</button>
+                    <button onClick={() => createNoteFromMail(selectedMail)} className="px-2 py-1 rounded hover:bg-amber-500/15 text-amber-500 font-semibold" title="Crear Sticky Note vinculada a este correo (toma texto seleccionado si hay)">📝 + Nota</button>
                     {!currentLabel && currentFolder === "spam" ? (
                       <button
                         onClick={() => handleNotSpam(selectedMail)}
@@ -4747,6 +4858,13 @@ export default function App() {
                       >
                         📎 Reenviar como adjunto
                       </button>
+                      <button
+                        onClick={() => createNoteFromMail(selectedMail)}
+                        className="px-2.5 py-1 rounded border border-amber-500/50 bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 font-semibold text-xs transition"
+                        title="Crear Sticky Note vinculada a este correo"
+                      >
+                        📝 + Nota
+                      </button>
                       {!(!currentLabel && currentFolder === "spam") && (
                         <button
                           onClick={() => handleMarkAsSpam(selectedMail)}
@@ -4907,6 +5025,7 @@ export default function App() {
         {showNotes && (
           <StickyNotesDrawer
             notes={stickyNotes}
+            onOpenLinkedMail={openLinkedMail}
             onSaveNote={(note) => {
               setStickyNotes((prev) => {
                 const exists = prev.some((n) => n.id === note.id);
@@ -6515,6 +6634,7 @@ export default function App() {
           <button onClick={() => { handleReplyAll(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">↩️👥 Responder a todos</button>
           <button onClick={() => { handleForward(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">↪️ Reenviar</button>
           <button onClick={() => { handleForwardAsAttachment(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">📎 Reenviar como adjunto</button>
+          <button onClick={() => { createNoteFromMail(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-amber-500/15 text-amber-500 font-semibold">📝 Crear Sticky Note...</button>
           {!currentLabel && currentFolder === "spam" ? (
             <button onClick={() => { handleNotSpam(ctxMenu.mail); setCtxMenu(null); }} className="w-full text-left px-3 py-2 hover:bg-emerald-600/20 text-emerald-400 font-semibold">✓ No es spam</button>
           ) : (
@@ -6647,7 +6767,7 @@ export default function App() {
             <div className="flex-1 overflow-auto p-4 bg-[var(--background)] flex flex-col items-center justify-center min-h-[300px]">
               {excelSheets.length > 0 ? (
                 <div className="w-full h-[70vh] flex flex-col rounded-lg overflow-hidden border border-[#cbd5e1] bg-white text-[#111827]">
-                  <div className="flex-1 overflow-auto">
+                  <div ref={excelTableContainerRef} className="flex-1 overflow-auto">
                     {(() => {
                       const activeSheet = excelSheets[activeSheetIdx];
                       const rows = (activeSheet?.rows || []).slice(0, excelVisibleRows);
@@ -6734,23 +6854,42 @@ export default function App() {
                     )}
                   </div>
                   {excelSheets.length > 0 && (
-                    <div className="px-2 py-1.5 bg-[#f3f4f6] border-t border-[#d1d5db] flex gap-1 overflow-x-auto shrink-0">
-                      {excelSheets.map((s, idx) => (
-                        <button
-                          key={s.name}
-                          onClick={() => {
-                            setActiveSheetIdx(idx);
-                            setExcelVisibleRows(120);
-                          }}
-                          className={`px-3 py-1 rounded-t text-xs border cursor-pointer ${
-                            activeSheetIdx === idx
-                              ? "bg-white text-[#15803d] font-bold border-[#d1d5db] border-b-2 border-b-[#16a34a]"
-                              : "bg-[#e5e7eb] text-[#4b5563] border-[#d1d5db] hover:bg-white/70"
-                          }`}
-                        >
-                          {s.name}
-                        </button>
-                      ))}
+                    <div className="px-2 py-1.5 bg-[#f3f4f6] border-t border-[#d1d5db] flex items-center justify-between gap-2 shrink-0">
+                      <div className="flex gap-1 overflow-x-auto">
+                        {excelSheets.map((s, idx) => (
+                          <button
+                            key={s.name}
+                            onClick={() => {
+                              setActiveSheetIdx(idx);
+                              setExcelVisibleRows(120);
+                              if (excelTableContainerRef.current) excelTableContainerRef.current.scrollTop = 0;
+                            }}
+                            className={`px-3 py-1 rounded-t text-xs border cursor-pointer shrink-0 ${
+                              activeSheetIdx === idx
+                                ? "bg-white text-[#15803d] font-bold border-[#d1d5db] border-b-2 border-b-[#16a34a]"
+                                : "bg-[#e5e7eb] text-[#4b5563] border-[#d1d5db] hover:bg-white/70"
+                            }`}
+                          >
+                            {s.name}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const total = excelSheets[activeSheetIdx]?.rows.length || 0;
+                          if (total > excelVisibleRows) setExcelVisibleRows(total);
+                          setTimeout(() => {
+                            if (excelTableContainerRef.current) {
+                              excelTableContainerRef.current.scrollTop = excelTableContainerRef.current.scrollHeight;
+                            }
+                          }, 50);
+                        }}
+                        className="px-2.5 py-1 rounded bg-white border border-[#d1d5db] hover:border-[#16a34a] text-[#15803d] text-xs font-semibold shrink-0 cursor-pointer transition"
+                        title="Saltar directo a las últimas filas cargadas"
+                      >
+                        ⬇ Ir al final ({excelSheets[activeSheetIdx]?.rows.length || 0})
+                      </button>
                     </div>
                   )}
                 </div>

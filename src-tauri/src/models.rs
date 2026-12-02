@@ -272,6 +272,14 @@ pub struct StickyNote {
     pub color: String,
     pub pinned: bool,
     pub updated_at: i64,
+    #[serde(default)]
+    pub mail_uid: Option<u32>,
+    #[serde(default)]
+    pub mail_folder: Option<String>,
+    #[serde(default)]
+    pub mail_subject: Option<String>,
+    #[serde(default)]
+    pub remind_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

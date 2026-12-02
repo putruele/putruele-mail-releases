@@ -193,4 +193,8 @@ export interface StickyNote {
   color: "amber" | "sky" | "emerald" | "rose" | "violet" | string;
   pinned: boolean;
   updated_at: number;
+  mail_uid?: number | null;
+  mail_folder?: string | null;
+  mail_subject?: string | null;
+  remind_at?: number | null;
 }
