@@ -248,19 +248,38 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
         const allowedUsers = ((uData || []) as ChatUser[]).filter((u) =>
           isEmailAllowed(u.email, config.chat_allowed_domains || "", config.chat_allowed_emails || "")
         );
+        const allChannels = (cData || []) as ChatChannel[];
         setUsers(allowedUsers);
-        setChannels((cData || []) as ChatChannel[]);
+        setChannels(allChannels);
 
-        const recent = (recentMsgs || []) as ChatMessage[];
+        const isChannelForMe = (channelId: string): boolean => {
+          if (!channelId) return false;
+          if (channelId.startsWith("dm:")) {
+            const parts = channelId.slice(3).toLowerCase().split("__");
+            return parts.includes(myEmail);
+          }
+          const ch = allChannels.find((c) => c.id === channelId);
+          if (!ch) return false;
+          if (ch.is_dm) {
+            return (ch.participants || []).map((p) => p.toLowerCase()).includes(myEmail);
+          }
+          return (
+            !ch.participants ||
+            ch.participants.length === 0 ||
+            ch.participants.map((p) => p.toLowerCase()).includes(myEmail)
+          );
+        };
+
+        const recent = ((recentMsgs || []) as ChatMessage[]).filter((m) => isChannelForMe(m.channel_id));
         const latestMap: Record<string, ChatMessage> = {};
         for (const m of recent) {
           if (!latestMap[m.channel_id]) latestMap[m.channel_id] = m;
         }
         setLastMsgByChannel(latestMap);
 
-        // Detect newly arrived messages from others
+        // Detect newly arrived messages from others in my channels/DMs only
         const newestIncoming = recent
-          .filter((m) => m.sender_email !== myEmail && m.created_at > lastSeenMsgTsRef.current)
+          .filter((m) => m.sender_email.toLowerCase() !== myEmail && m.created_at > lastSeenMsgTsRef.current)
           .sort((a, b) => a.created_at.localeCompare(b.created_at));
         if (newestIncoming.length > 0) {
           lastSeenMsgTsRef.current = newestIncoming[newestIncoming.length - 1].created_at;
