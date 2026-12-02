@@ -40,24 +40,51 @@ pub fn connect_imap(cfg: &AccountConfig) -> Result<ImapSession, String> {
     };
 
     let is_gmail = host.contains("gmail.com");
-    if is_gmail && cfg.auth_mode == "oauth2" && !cfg.oauth_access_token.is_empty() {
-        let auth = XOAuth2 {
-            user: cfg.gmail_email.clone(),
-            access_token: cfg.oauth_access_token.clone(),
-        };
-        match client.authenticate("XOAUTH2", &auth) {
-            Ok(sess) => return Ok(sess),
-            Err((e, _)) => {
-                if cfg.app_password.trim().is_empty() {
-                    return Err(format!("Error OAuth2 IMAP: {e}"));
+    if is_gmail && cfg.auth_mode == "oauth2" && (!cfg.oauth_access_token.is_empty() || !cfg.oauth_refresh_token.is_empty()) {
+        let mut active_token = cfg.oauth_access_token.clone();
+        if active_token.is_empty() && !cfg.oauth_refresh_token.is_empty() && !cfg.oauth_client_id.is_empty() {
+            let mut refreshed_cfg = cfg.clone();
+            if let Ok(true) = crate::oauth::refresh_access_token_blocking(&mut refreshed_cfg) {
+                active_token = refreshed_cfg.oauth_access_token;
+            }
+        }
+        if !active_token.is_empty() {
+            let auth = XOAuth2 {
+                user: cfg.gmail_email.clone(),
+                access_token: active_token,
+            };
+            match client.authenticate("XOAUTH2", &auth) {
+                Ok(sess) => return Ok(sess),
+                Err((e, _)) => {
+                    if !cfg.oauth_refresh_token.is_empty() && !cfg.oauth_client_id.is_empty() {
+                        let mut refreshed_cfg = cfg.clone();
+                        if let Ok(true) = crate::oauth::refresh_access_token_blocking(&mut refreshed_cfg) {
+                            if let Ok(client_refreshed) = if port == 143 {
+                                imap::connect_starttls((host, port), host, &tls)
+                            } else {
+                                imap::connect((host, port), host, &tls)
+                            } {
+                                let auth2 = XOAuth2 {
+                                    user: refreshed_cfg.gmail_email.clone(),
+                                    access_token: refreshed_cfg.oauth_access_token.clone(),
+                                };
+                                if let Ok(sess) = client_refreshed.authenticate("XOAUTH2", &auth2) {
+                                    return Ok(sess);
+                                }
+                            }
+                        }
+                    }
+                    if cfg.app_password.trim().is_empty() {
+                        return Err(format!("Error OAuth2 IMAP: {e}"));
+                    }
+                    // Fallback automático a contraseña de aplicación / contraseña IMAP
+                    let client2 = imap::connect((host, port), host, &tls)
+                        .map_err(|e2| format!("Error reconectando IMAP: {e2}"))?;
+                    let clean_pass: String = cfg.app_password.chars().filter(|c| !c.is_whitespace()).collect();
+                    return client2
+                        .login(&cfg.gmail_email, &clean_pass)
+                        .map_err(|(e2, _)| format!("Error IMAP (OAuth2 y AppPassword): {e2}"));
                 }
-                // Fallback automático a contraseña de aplicación / contraseña IMAP
-                let client2 = imap::connect((host, port), host, &tls)
-                    .map_err(|e2| format!("Error reconectando IMAP: {e2}"))?;
-                let clean_pass: String = cfg.app_password.chars().filter(|c| !c.is_whitespace()).collect();
-                return client2
-                    .login(&cfg.gmail_email, &clean_pass)
-                    .map_err(|(e2, _)| format!("Error IMAP (OAuth2 y AppPassword): {e2}"));
             }
         }
     }
@@ -90,6 +117,8 @@ pub fn resolve_imap_folder(session: &mut ImapSession, folder: &str) -> Result<St
                 }
             }
         }
+        // Pasada 1: priorizar atributos IMAP oficiales (\Sent, \Drafts, \Trash, \All, \Flagged, \Junk)
+        // para que ninguna etiqueta personalizada (ej. "Clientes Enviados") pise la carpeta oficial de Gmail.
         for item in list.iter() {
             let is_no_select = item.attributes().iter().any(|a| {
                 matches!(a, imap::types::NameAttribute::NoSelect)
@@ -105,16 +134,40 @@ pub fn resolve_imap_folder(session: &mut ImapSession, folder: &str) -> Result<St
                 .collect();
             let name = item.name().to_string();
             let lower = name.to_lowercase();
-            let matched = match folder {
-                "sent" => attrs.iter().any(|a| a.contains("sent")) || lower.ends_with("enviados") || lower.ends_with("sent mail") || lower == "sent",
-                "drafts" => attrs.iter().any(|a| a.contains("drafts")) || lower.ends_with("borradores") || lower.ends_with("drafts"),
-                "trash" => attrs.iter().any(|a| a.contains("trash")) || lower.ends_with("papelera") || lower.ends_with("trash"),
-                "archived" => lower == "archivados" || attrs.iter().any(|a| a.contains("all")) || lower.ends_with("todos") || lower.ends_with("all mail") || lower.ends_with("todos los mensajes"),
-                "starred" => attrs.iter().any(|a| a.contains("flagged")) || lower.ends_with("destacados") || lower.ends_with("starred"),
-                "spam" => attrs.iter().any(|a| a.contains("junk") || a.contains("spam")) || lower.ends_with("spam") || lower.ends_with("junk") || lower.ends_with("correo no deseado") || lower.ends_with("correo electrónico no deseado"),
+            let matched_attr = match folder {
+                "sent" => attrs.iter().any(|a| a.contains("sent")),
+                "drafts" => attrs.iter().any(|a| a.contains("drafts")),
+                "trash" => attrs.iter().any(|a| a.contains("trash")),
+                "archived" => lower == "archivados" || attrs.iter().any(|a| a.contains("all")),
+                "starred" => attrs.iter().any(|a| a.contains("flagged")),
+                "spam" => attrs.iter().any(|a| a.contains("junk") || a.contains("spam")),
                 _ => false,
             };
-            if matched {
+            if matched_attr {
+                return Ok(name);
+            }
+        }
+        // Pasada 2: fallback por nombre de carpeta
+        for item in list.iter() {
+            let is_no_select = item.attributes().iter().any(|a| {
+                matches!(a, imap::types::NameAttribute::NoSelect)
+                    || format!("{a:?}").to_lowercase().contains("noselect")
+            });
+            if is_no_select {
+                continue;
+            }
+            let name = item.name().to_string();
+            let lower = name.to_lowercase();
+            let matched_name = match folder {
+                "sent" => lower.ends_with("enviados") || lower.ends_with("sent mail") || lower == "sent",
+                "drafts" => lower.ends_with("borradores") || lower.ends_with("drafts"),
+                "trash" => lower.ends_with("papelera") || lower.ends_with("trash"),
+                "archived" => lower.ends_with("todos") || lower.ends_with("all mail") || lower.ends_with("todos los mensajes"),
+                "starred" => lower.ends_with("destacados") || lower.ends_with("starred"),
+                "spam" => lower.ends_with("spam") || lower.ends_with("junk") || lower.ends_with("correo no deseado") || lower.ends_with("correo electrónico no deseado"),
+                _ => false,
+            };
+            if matched_name {
                 return Ok(name);
             }
         }

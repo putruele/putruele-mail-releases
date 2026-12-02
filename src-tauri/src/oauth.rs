@@ -103,9 +103,24 @@ pub async fn refresh_access_token(cfg: &mut AccountConfig) -> Result<bool, Strin
 
     if let Some(access) = resp["access_token"].as_str() {
         cfg.oauth_access_token = access.to_string();
+        if let Some(rt) = resp["refresh_token"].as_str() {
+            if !rt.trim().is_empty() {
+                cfg.oauth_refresh_token = rt.to_string();
+            }
+        }
+        let _ = crate::db::save_config(cfg);
         Ok(true)
     } else {
         Ok(false)
+    }
+}
+
+pub fn refresh_access_token_blocking(cfg: &mut AccountConfig) -> Result<bool, String> {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.block_on(refresh_access_token(cfg))
+    } else {
+        let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+        rt.block_on(refresh_access_token(cfg))
     }
 }
 
