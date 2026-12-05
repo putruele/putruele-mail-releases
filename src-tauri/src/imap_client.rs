@@ -1293,3 +1293,49 @@ pub fn append_to_label(
     Ok(())
 }
 
+pub fn search_server_emails(
+    cfg: &AccountConfig,
+    folder: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<EmailRecord>, String> {
+    let q = query.trim().replace('"', " ");
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut session = connect_imap(cfg)?;
+    let resolved = resolve_imap_folder(&mut session, folder)?;
+    session
+        .select(&resolved)
+        .map_err(|e| format!("No se pudo abrir '{resolved}': {e}"))?;
+
+    let imap_query = format!("OR (OR SUBJECT \"{q}\" FROM \"{q}\") TEXT \"{q}\"");
+    let uids_set = session
+        .uid_search(&imap_query)
+        .map_err(|e| format!("Error buscando en el servidor: {e}"))?;
+    let mut uids: Vec<u32> = uids_set.into_iter().collect();
+    uids.sort_unstable();
+    let cap = if limit == 0 { 50 } else { limit };
+    let target_uids: Vec<u32> = uids.into_iter().rev().take(cap).collect();
+    if target_uids.is_empty() {
+        let _ = session.logout();
+        return Ok(Vec::new());
+    }
+
+    let mut records = Vec::new();
+    const QUERY: &str = "(UID FLAGS BODYSTRUCTURE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.2048>)";
+    for chunk in target_uids.chunks(25) {
+        let uid_list = chunk.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
+        if let Ok(msgs) = session.uid_fetch(uid_list, QUERY) {
+            for msg in msgs.iter() {
+                if let Some(rec) = parse_fetched_message(msg, folder) {
+                    records.push(rec);
+                }
+            }
+        }
+    }
+    records.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+    let _ = session.logout();
+    Ok(records)
+}
+

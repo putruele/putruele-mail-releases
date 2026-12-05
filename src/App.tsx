@@ -61,6 +61,7 @@ import {
   saveContactGroup,
   saveStickyNote,
   searchCachedAttachments,
+  searchServerEmails,
   sendEmail,
   sendNativeNotification,
   setGmailVacation,
@@ -96,7 +97,7 @@ import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.38";
+const APP_VERSION = "0.1.39";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -568,6 +569,30 @@ export default function App() {
     setHlPaletteUid(null);
   }
 
+  const [dateColWidth, setDateColWidth] = useState<number>(() => {
+    const saved = Number(localStorage.getItem("pm_date_col_width") || 92);
+    return Number.isFinite(saved) ? Math.min(180, Math.max(78, saved)) : 92;
+  });
+
+  function startDateColResize(e: React.MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startW = dateColWidth;
+    let latestW = startW;
+    const onMove = (ev: MouseEvent) => {
+      latestW = Math.min(180, Math.max(78, startW + (ev.clientX - startX)));
+      setDateColWidth(latestW);
+    };
+    const onUp = () => {
+      try { localStorage.setItem("pm_date_col_width", String(latestW)); } catch {}
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }
+
   function startSenderColResize(e: React.MouseEvent) {
     e.preventDefault();
     e.stopPropagation();
@@ -832,10 +857,43 @@ export default function App() {
     });
   }
 
+  // Búsqueda en servidor (Mails viejos)
+  const [searchingServer, setSearchingServer] = useState(false);
+  async function handleSearchServer() {
+    const q = searchQuery.trim();
+    if (!q) return notify("Escribí qué querés buscar en correos viejos (ej: factura 2024)");
+    if (!isTauri()) return;
+    if (offlineMode || !navigator.onLine) return notify("Necesitás conexión (salí de Modo Offline) para buscar mails viejos en Gmail");
+    const targetFolder = currentLabel || currentFolder || "inbox";
+    if (targetFolder === "scheduled") return;
+    setSearchingServer(true);
+    setProgressTask({ label: `Buscando "${q}" en todo Gmail...`, pct: 45 });
+    try {
+      const found = await searchServerEmails(targetFolder, q, 50);
+      if (found.length === 0) {
+        notify(`No se encontraron correos antiguos con "${q}" en esta carpeta`);
+      } else {
+        setEmails((prev) => {
+          const existing = new Set(prev.map((x) => x.uid));
+          const merged = [...prev, ...found.filter((x) => !existing.has(x.uid))];
+          merged.sort((a, b) => b.timestamp - a.timestamp);
+          return merged;
+        });
+        notify(`🌐 Se encontraron ${found.length} correo(s) en Gmail para "${q}"`);
+      }
+    } catch (e: any) {
+      notify(`Error buscando en Gmail: ${e?.message || e}`);
+    } finally {
+      setSearchingServer(false);
+      setProgressTask(null);
+    }
+  }
+
   // Fuera de oficina (Out of Office)
   const [showVacationModal, setShowVacationModal] = useState(false);
   const [vacationLoading, setVacationLoading] = useState(false);
   const [vacationSaving, setVacationSaving] = useState(false);
+  const [vacationNeedsAuth, setVacationNeedsAuth] = useState(false);
   const [vacationError, setVacationError] = useState<string | null>(null);
   const [vacationForm, setVacationForm] = useState<VacationSettings>({
     enable_auto_reply: false,
@@ -845,24 +903,33 @@ export default function App() {
     start_time_ms: null,
     end_time_ms: null,
   });
-  async function openVacationModal() {
+  async function openVacationModal(preserveForm = false) {
     setShowVacationModal(true);
     setVacationError(null);
+    setVacationNeedsAuth(false);
     const hasOauth = Boolean(config.oauth_access_token || config.oauth_refresh_token);
     if (!isTauri() || !hasOauth) return;
     setVacationLoading(true);
     try {
       const res = await getGmailVacation();
-      setVacationForm({
-        enable_auto_reply: res.enable_auto_reply,
-        response_subject: res.response_subject || "Fuera de oficina",
-        response_body: res.response_body || "",
-        restrict_to_contacts: res.restrict_to_contacts,
-        start_time_ms: res.start_time_ms ?? null,
-        end_time_ms: res.end_time_ms ?? null,
-      });
+      setVacationNeedsAuth(false);
+      if (!preserveForm) {
+        setVacationForm({
+          enable_auto_reply: res.enable_auto_reply,
+          response_subject: res.response_subject || "Fuera de oficina",
+          response_body: res.response_body || "",
+          restrict_to_contacts: res.restrict_to_contacts,
+          start_time_ms: res.start_time_ms ?? null,
+          end_time_ms: res.end_time_ms ?? null,
+        });
+      }
     } catch (e: any) {
-      setVacationError(String(e?.message || e));
+      const msg = String(e?.message || e);
+      if (msg.includes("403") || msg.includes("insufficient") || msg.includes("401")) {
+        setVacationNeedsAuth(true);
+      } else {
+        setVacationError(msg);
+      }
     } finally {
       setVacationLoading(false);
     }
@@ -3212,7 +3279,20 @@ export default function App() {
       return;
     }
 
-    // Preparar últimos 3 meses (90 días) para uso sin conexión
+    // Advertir antes de preparar últimos 3 meses (90 días)
+    const offlineWarnMsg =
+      "Se descargarán los últimos 90 días de Recibidos y Enviados para trabajar sin internet.\n\n" +
+      "Este proceso puede demorar varios minutos. No cierres Putruele Mail hasta que llegue al 100%.";
+    const confirmed = isTauri()
+      ? await confirmDialog(offlineWarnMsg, {
+          title: "Activar Modo Sin Conexión (Offline)",
+          kind: "info",
+          okLabel: "Comenzar descarga",
+          cancelLabel: "Cancelar",
+        })
+      : window.confirm(offlineWarnMsg);
+    if (!confirmed) return;
+
     offlineCancelRef.current = false;
     const cutoffSec = Math.floor(Date.now() / 1000) - 90 * 86400;
     const abortOfflinePrep = () => {
@@ -3819,6 +3899,20 @@ export default function App() {
               <span>📎 En adjuntos{searchingAttachments ? "..." : ""}</span>
             </label>
             <button
+              type="button"
+              disabled={searchingServer}
+              onClick={handleSearchServer}
+              className={`flex items-center gap-1 text-[11px] px-2.5 py-0.5 mr-1.5 rounded-full border whitespace-nowrap transition cursor-pointer ${
+                searchingServer
+                  ? "border-emerald-400 bg-emerald-500/20 text-emerald-400 font-semibold animate-pulse"
+                  : "border-emerald-500/45 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-500 dark:text-emerald-400 font-semibold"
+              }`}
+              title="Busca también en correos viejos (años anteriores) directo en Gmail, más allá de los últimos 90 días"
+            >
+              <span>🌐</span>
+              <span>{searchingServer ? "Buscando..." : "Mails viejos"}</span>
+            </button>
+            <button
               onClick={() => setShowAdvSearch((v) => !v)}
               className={`relative flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold transition shrink-0 cursor-pointer ${
                 hasActiveAdvFilters
@@ -4104,7 +4198,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={openVacationModal}
+            onClick={() => openVacationModal(false)}
             className="hidden md:flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)] text-xs font-medium cursor-pointer transition"
             title="Configurar respuesta automática / Fuera de oficina (funciona con la PC apagada)"
           >
@@ -5245,8 +5339,9 @@ export default function App() {
               >
                 {/* Outlook-style Resizable & Swappable Column Header */}
                 <div className="sticky top-0 z-10 bg-[var(--sidebar)] border-b border-[var(--border)] px-3 py-1 flex items-center gap-2.5 text-[11px] text-[var(--muted-foreground)] select-none">
-                  <span className="w-[82px] shrink-0" />
+                  <span className="w-[114px] shrink-0" />
                   {colOrder.map((colKey, colIdx) => {
+                    const isLast = colIdx === colOrder.length - 1;
                     const swapBtns = (
                       <span className="inline-flex items-center gap-0.5 ml-1 opacity-60 hover:opacity-100">
                         {colIdx > 0 && (
@@ -5275,7 +5370,7 @@ export default function App() {
                       return (
                         <div
                           key="sender"
-                          className="shrink-0 flex items-center justify-between pr-1.5 font-medium"
+                          className={`shrink-0 flex items-center justify-between pr-2 font-medium ${!isLast ? "border-r border-[var(--border)]/45" : ""}`}
                           style={{ width: senderColWidth }}
                         >
                           <span className="truncate flex items-center">
@@ -5292,7 +5387,7 @@ export default function App() {
                     }
                     if (colKey === "subject") {
                       return (
-                        <div key="subject" className="flex-1 min-w-0 truncate font-medium flex items-center">
+                        <div key="subject" className={`flex-1 min-w-0 truncate font-medium flex items-center ${!isLast ? "border-r border-[var(--border)]/45 pr-2" : ""}`}>
                           <span className="truncate">Asunto / Vista previa</span>
                           {swapBtns}
                         </div>
@@ -5301,12 +5396,20 @@ export default function App() {
                     return (
                       <div
                         key="date"
-                        className={`w-[92px] shrink-0 font-medium flex items-center px-1 ${
-                          colIdx === colOrder.length - 1 ? "justify-end" : "justify-start"
-                        }`}
+                        style={{ width: dateColWidth }}
+                        className={`shrink-0 font-medium flex items-center justify-between ${!isLast ? "border-r border-[var(--border)]/45 pr-2" : ""}`}
                       >
-                        <span>Fecha</span>
-                        {swapBtns}
+                        <span className={`truncate flex items-center ${isLast ? "ml-auto" : ""}`}>
+                          <span>Fecha</span>
+                          {swapBtns}
+                        </span>
+                        {!isLast && (
+                          <span
+                            onMouseDown={startDateColResize}
+                            title="Arrastrá para cambiar el ancho de Fecha"
+                            className="w-1.5 h-4 cursor-col-resize rounded bg-[var(--border)] hover:bg-[var(--primary)] shrink-0"
+                          />
+                        )}
                       </div>
                     );
                   })}
@@ -5441,6 +5544,7 @@ export default function App() {
                       m.uid === selectedUid ? "ring-1 ring-inset ring-[var(--primary)]/40 bg-[var(--primary)]/10" : ""
                     }`}
                   >
+                    <div className="w-[114px] shrink-0 flex items-center gap-2">
                     <label
                       onClick={(e) => e.stopPropagation()}
                       className="p-2.5 -m-2.5 flex items-center justify-center cursor-pointer shrink-0"
@@ -5524,7 +5628,7 @@ export default function App() {
                         </div>
                       )}
                     </div>
-                    {m.unread && (
+                    {m.unread ? (
                       <span
                         className="w-2 h-2 rounded-full shrink-0"
                         style={{
@@ -5532,6 +5636,8 @@ export default function App() {
                           boxShadow: activeTheme.includes("light") ? undefined : "0 0 6px #22d3ee",
                         }}
                       />
+                    ) : (
+                      <span className="w-2 h-2 shrink-0" />
                     )}
                     <button
                       onClick={(e) => {
@@ -5543,12 +5649,14 @@ export default function App() {
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
+                    </div>
                     {colOrder.map((colKey, colIdx) => {
+                      const isLast = colIdx === colOrder.length - 1;
                       if (colKey === "sender") {
                         return (
                           <span
                             key="sender"
-                            className={`shrink-0 truncate ${m.unread ? "font-bold text-[var(--foreground)]" : "font-normal text-[var(--foreground)]/80"}`}
+                            className={`shrink-0 truncate pr-2 ${!isLast ? "border-r border-[var(--border)]/45" : ""} ${m.unread ? "font-bold text-[var(--foreground)]" : "font-normal text-[var(--foreground)]/80"}`}
                             style={{ width: senderColWidth }}
                           >
                             {!currentLabel && currentFolder === "sent"
@@ -5570,11 +5678,16 @@ export default function App() {
                       }
                       if (colKey === "subject") {
                         return (
-                          <div key="subject" className="flex-1 min-w-0">
-                            <div className="truncate">
-                              {isSuspicious(m) && <span className="px-1.5 py-0.5 rounded bg-red-600 text-white mr-1.5">⚠️ Sospechoso</span>}
+                          <div key="subject" className={`flex-1 min-w-0 ${!isLast ? "border-r border-[var(--border)]/45 pr-2" : ""}`}>
+                            <div className="truncate flex items-center gap-1">
+                              {(m.has_attachments || (m.attachments && m.attachments.length > 0)) && (
+                                <span title="Tiene archivos adjuntos" className="shrink-0 text-[var(--muted-foreground)]">
+                                  📎
+                                </span>
+                              )}
+                              {isSuspicious(m) && <span className="px-1.5 py-0.5 rounded bg-red-600 text-white mr-1 shrink-0">⚠️ Sospechoso</span>}
                               <span className={m.unread ? "font-bold" : ""}>{m.subject}</span>
-                              <span className="text-[var(--muted-foreground)]"> — {m.snippet}</span>
+                              <span className="text-[var(--muted-foreground)] truncate"> — {m.snippet}</span>
                             </div>
                             {m.attachments && m.attachments.length > 0 && (
                               <div className="flex flex-wrap gap-1.5 mt-1">
@@ -5624,15 +5737,9 @@ export default function App() {
                       return (
                         <div
                           key="date"
-                          className={`w-[92px] shrink-0 flex items-center gap-1.5 px-1 ${
-                            colIdx === colOrder.length - 1 ? "justify-end" : "justify-start"
-                          }`}
+                          style={{ width: dateColWidth }}
+                          className={`shrink-0 flex items-center ${!isLast ? "border-r border-[var(--border)]/45 pr-2 justify-start" : "justify-end"}`}
                         >
-                          {(m.has_attachments || (m.attachments && m.attachments.length > 0)) && (
-                            <span title="Tiene archivos adjuntos" className="shrink-0 text-[var(--muted-foreground)]">
-                              📎
-                            </span>
-                          )}
                           <span
                             title={formatLocalDateTime(m.timestamp, m.date_display, true)}
                             style={
@@ -7750,28 +7857,45 @@ export default function App() {
               </div>
             ) : vacationLoading ? (
               <div className="py-8 text-center text-[var(--muted-foreground)]">Consultando configuración en Gmail...</div>
+            ) : vacationNeedsAuth ? (
+              <div className="space-y-3 py-2">
+                <div className="p-3 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-200 leading-relaxed">
+                  Para configurar la respuesta automática directo desde Putruele Mail necesitás autorizar el permiso de ajustes en Google (<strong>1 sola vez</strong>).
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const updated = await googleOauthLogin();
+                      setConfig(updated);
+                      openVacationModal(true);
+                    } catch (err: any) {
+                      notify(`Error OAuth2: ${err}`);
+                    }
+                  }}
+                  className="w-full py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-bold cursor-pointer"
+                >
+                  🔑 Autorizar en Google (1 vez)
+                </button>
+                <div className="text-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const url = "https://mail.google.com/mail/u/0/#settings/general";
+                      if (isTauri()) openExternalUrl(url).catch(() => window.open(url, "_blank"));
+                      else window.open(url, "_blank");
+                    }}
+                    className="text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] underline cursor-pointer"
+                  >
+                    🌐 O abrir directo en Gmail Web
+                  </button>
+                </div>
+              </div>
             ) : (
               <div className="space-y-3">
                 {vacationError && (
                   <div className="p-2.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 space-y-2">
-                    <div>{vacationError.includes("403") || vacationError.includes("insufficient") ? "Necesitás autorizar el permiso de ajustes en Google (1 sola vez):" : vacationError}</div>
-                    {(vacationError.includes("403") || vacationError.includes("insufficient") || vacationError.includes("401")) && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            const updated = await googleOauthLogin();
-                            setConfig(updated);
-                            openVacationModal();
-                          } catch (err: any) {
-                            notify(`Error OAuth2: ${err}`);
-                          }
-                        }}
-                        className="px-3 py-1.5 rounded bg-amber-500 text-black font-bold cursor-pointer"
-                      >
-                        🔑 Autorizar en Google (1 vez)
-                      </button>
-                    )}
+                    <div>{vacationError}</div>
                   </div>
                 )}
                 <label className="flex items-center justify-between p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)] cursor-pointer">

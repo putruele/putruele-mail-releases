@@ -71,6 +71,102 @@ pub fn init_db() -> Result<Connection, String> {
     Ok(conn)
 }
 
+#[cfg(target_os = "windows")]
+fn dpapi_protect(plain: &str) -> String {
+    if plain.is_empty() || plain.starts_with("dpapi:") {
+        return plain.to_string();
+    }
+    use base64::Engine;
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CRYPT_INTEGER_BLOB};
+    let bytes = plain.as_bytes();
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: bytes.len() as u32,
+        pbData: bytes.as_ptr() as *mut u8,
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: null_mut(),
+    };
+    let ok = unsafe {
+        CryptProtectData(
+            &in_blob,
+            null(),
+            null(),
+            null_mut(),
+            null_mut(),
+            0,
+            &mut out_blob,
+        )
+    };
+    if ok != 0 && !out_blob.pbData.is_null() {
+        let slice = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) };
+        let b64 = base64::engine::general_purpose::STANDARD.encode(slice);
+        unsafe {
+            LocalFree(out_blob.pbData as _);
+        }
+        format!("dpapi:{b64}")
+    } else {
+        plain.to_string()
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn dpapi_protect(plain: &str) -> String {
+    plain.to_string()
+}
+
+#[cfg(target_os = "windows")]
+fn dpapi_unprotect(stored: &str) -> (String, bool) {
+    if !stored.starts_with("dpapi:") {
+        return (stored.to_string(), !stored.is_empty());
+    }
+    use base64::Engine;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CryptUnprotectData, CRYPT_INTEGER_BLOB};
+    let b64 = &stored[6..];
+    let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(b64) else {
+        return (String::new(), false);
+    };
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: raw.len() as u32,
+        pbData: raw.as_ptr() as *mut u8,
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: null_mut(),
+    };
+    let ok = unsafe {
+        CryptUnprotectData(
+            &in_blob,
+            null_mut(),
+            std::ptr::null(),
+            null_mut(),
+            null_mut(),
+            0,
+            &mut out_blob,
+        )
+    };
+    if ok != 0 && !out_blob.pbData.is_null() {
+        let slice = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) };
+        let text = String::from_utf8_lossy(slice).to_string();
+        unsafe {
+            LocalFree(out_blob.pbData as _);
+        }
+        (text, false)
+    } else {
+        // Si el .db se copió desde otra PC, limpiar credenciales ilegibles sin romper el inicio
+        (String::new(), false)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn dpapi_unprotect(stored: &str) -> (String, bool) {
+    (stored.to_string(), false)
+}
+
 pub fn load_config() -> Result<AccountConfig, String> {
     let conn = init_db()?;
     let mut stmt = conn
@@ -79,7 +175,22 @@ pub fn load_config() -> Result<AccountConfig, String> {
     let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
     if let Some(row) = rows.next().map_err(|e| e.to_string())? {
         let json: String = row.get(0).map_err(|e| e.to_string())?;
-        serde_json::from_str(&json).map_err(|e| e.to_string())
+        let mut cfg: AccountConfig = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        let (p1, m1) = dpapi_unprotect(&cfg.app_password);
+        let (p2, m2) = dpapi_unprotect(&cfg.smtp_password);
+        let (p3, m3) = dpapi_unprotect(&cfg.oauth_client_secret);
+        let (p4, m4) = dpapi_unprotect(&cfg.oauth_access_token);
+        let (p5, m5) = dpapi_unprotect(&cfg.oauth_refresh_token);
+        cfg.app_password = p1;
+        cfg.smtp_password = p2;
+        cfg.oauth_client_secret = p3;
+        cfg.oauth_access_token = p4;
+        cfg.oauth_refresh_token = p5;
+        if m1 || m2 || m3 || m4 || m5 {
+            // Migrar automáticamente claves viejas en texto plano a DPAPI cifrado
+            let _ = save_config(&cfg);
+        }
+        Ok(cfg)
     } else {
         Ok(AccountConfig::default())
     }
@@ -87,7 +198,13 @@ pub fn load_config() -> Result<AccountConfig, String> {
 
 pub fn save_config(cfg: &AccountConfig) -> Result<(), String> {
     let conn = init_db()?;
-    let json = serde_json::to_string(cfg).map_err(|e| e.to_string())?;
+    let mut protected = cfg.clone();
+    protected.app_password = dpapi_protect(&protected.app_password);
+    protected.smtp_password = dpapi_protect(&protected.smtp_password);
+    protected.oauth_client_secret = dpapi_protect(&protected.oauth_client_secret);
+    protected.oauth_access_token = dpapi_protect(&protected.oauth_access_token);
+    protected.oauth_refresh_token = dpapi_protect(&protected.oauth_refresh_token);
+    let json = serde_json::to_string(&protected).map_err(|e| e.to_string())?;
     conn.execute(
         "INSERT INTO config (id, json) VALUES (1, ?1)
          ON CONFLICT(id) DO UPDATE SET json = excluded.json",

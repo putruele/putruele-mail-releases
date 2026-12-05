@@ -100,6 +100,21 @@ async fn sync_folder(folder: String, limit: usize) -> Result<Vec<EmailRecord>, S
 }
 
 #[tauri::command]
+async fn search_server_emails(
+    folder: String,
+    query: String,
+    limit: usize,
+) -> Result<Vec<EmailRecord>, String> {
+    tokio::task::spawn_blocking(move || {
+        wait_if_attachment_priority();
+        let cfg = db::load_config()?;
+        imap_client::search_server_emails(&cfg, &folder, &query, limit)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn check_new_inbox_emails(
     known_max_uid: u32,
     recent_uids: Vec<u32>,
@@ -1145,6 +1160,7 @@ pub fn run() {
             load_cached_folder,
             get_unread_counts,
             sync_folder,
+            search_server_emails,
             check_new_inbox_emails,
             check_folder_incremental,
             fetch_email_detail,

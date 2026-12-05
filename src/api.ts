@@ -357,6 +357,14 @@ export async function createMeetingInvite(
   return invoke("create_meeting_invite", { req });
 }
 
+export async function searchServerEmails(
+  folder: string,
+  query: string,
+  limit = 50
+): Promise<EmailRecord[]> {
+  return invoke("search_server_emails", { folder, query, limit });
+}
+
 
 
 
