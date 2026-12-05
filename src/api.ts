@@ -297,8 +297,11 @@ export async function importStickyNotes(
   return invoke("import_sticky_notes", { notes });
 }
 
-export async function setTaskbarUnreadBadge(hasUnread: boolean): Promise<void> {
-  return invoke("set_taskbar_unread_badge", { hasUnread });
+export async function setTaskbarUnreadBadge(
+  hasUnread: boolean,
+  chatUnread = false
+): Promise<void> {
+  return invoke("set_taskbar_unread_badge", { hasUnread, chatUnread });
 }
 
 export interface OutboxItem {
@@ -317,6 +320,25 @@ export async function enqueueOutbox(item: OutboxItem): Promise<OutboxItem[]> {
 
 export async function removeOutbox(id: string): Promise<OutboxItem[]> {
   return invoke("remove_outbox", { id });
+}
+
+export interface ScheduledItem {
+  id: string;
+  req: import("./types").SendEmailRequest;
+  scheduled_at: number;
+  created_at: number;
+}
+
+export async function loadScheduled(): Promise<ScheduledItem[]> {
+  return invoke("load_scheduled");
+}
+
+export async function enqueueScheduled(item: ScheduledItem): Promise<ScheduledItem[]> {
+  return invoke("enqueue_scheduled", { item });
+}
+
+export async function removeScheduled(id: string): Promise<ScheduledItem[]> {
+  return invoke("remove_scheduled", { id });
 }
 
 export async function getGmailVacation(): Promise<import("./types").VacationSettings> {

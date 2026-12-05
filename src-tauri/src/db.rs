@@ -55,6 +55,12 @@ pub fn init_db() -> Result<Connection, String> {
             req_json TEXT NOT NULL,
             created_at INTEGER NOT NULL DEFAULT 0
         );
+        CREATE TABLE IF NOT EXISTS scheduled_emails (
+            id TEXT PRIMARY KEY,
+            req_json TEXT NOT NULL,
+            scheduled_at INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL DEFAULT 0
+        );
         ",
     )
     .map_err(|e| format!("Error creando tablas SQLite: {e}"))?;
@@ -545,6 +551,52 @@ pub fn enqueue_outbox(item: &crate::models::OutboxItem) -> Result<(), String> {
 pub fn remove_outbox(id: &str) -> Result<(), String> {
     let conn = init_db()?;
     conn.execute("DELETE FROM outbox WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn load_scheduled() -> Result<Vec<crate::models::ScheduledItem>, String> {
+    let conn = init_db()?;
+    let mut stmt = conn
+        .prepare("SELECT id, req_json, scheduled_at, created_at FROM scheduled_emails ORDER BY scheduled_at ASC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| {
+            let id: String = row.get(0)?;
+            let req_json: String = row.get(1)?;
+            let scheduled_at: i64 = row.get(2)?;
+            let created_at: i64 = row.get(3)?;
+            Ok((id, req_json, scheduled_at, created_at))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows.flatten() {
+        if let Ok(req) = serde_json::from_str::<crate::models::SendEmailRequest>(&r.1) {
+            out.push(crate::models::ScheduledItem {
+                id: r.0,
+                req,
+                scheduled_at: r.2,
+                created_at: r.3,
+            });
+        }
+    }
+    Ok(out)
+}
+
+pub fn enqueue_scheduled(item: &crate::models::ScheduledItem) -> Result<(), String> {
+    let conn = init_db()?;
+    let json = serde_json::to_string(&item.req).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT OR REPLACE INTO scheduled_emails (id, req_json, scheduled_at, created_at) VALUES (?1, ?2, ?3, ?4)",
+        params![item.id, json, item.scheduled_at, item.created_at],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn remove_scheduled(id: &str) -> Result<(), String> {
+    let conn = init_db()?;
+    conn.execute("DELETE FROM scheduled_emails WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
     Ok(())
 }

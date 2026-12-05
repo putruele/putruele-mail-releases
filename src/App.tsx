@@ -53,7 +53,10 @@ import {
   saveAttachmentToDownloads,
   saveAttachmentToPath,
   createMeetingInvite,
+  enqueueScheduled,
   getGmailVacation,
+  loadScheduled,
+  removeScheduled,
   saveConfig,
   saveContactGroup,
   saveStickyNote,
@@ -70,6 +73,7 @@ import {
   testImap,
   testSmtp,
   type OutboxItem,
+  type ScheduledItem,
 } from "./api";
 import type {
   AccountConfig,
@@ -92,18 +96,21 @@ import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.37";
+const APP_VERSION = "0.1.38";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
   const d = new Date(ts * 1000);
   if (Number.isNaN(d.getTime())) return fallback;
+  const dd = String(d.getDate()).padStart(2, "0");
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const yyyy = d.getFullYear();
+  const yy = String(yyyy).slice(-2);
   const timeStr = d.toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false });
-  const dateStr = d.toLocaleDateString("es-AR", { day: "2-digit", month: "short", year: "numeric" });
   if (full) {
-    return `${dateStr}, ${timeStr}`;
+    return `${dd}/${mm}/${yyyy}, ${timeStr}`;
   }
-  return `${dateStr} ${timeStr}`;
+  return `${dd}/${mm}/${yy}`;
 }
 
 const COLOR_THEMES: Record<string, Record<string, string>> = {
@@ -332,6 +339,17 @@ export default function App() {
   const [printingMail, setPrintingMail] = useState<EmailRecord | null>(null);
   const [userAvatarUrl, setUserAvatarUrl] = useState<string>("");
   const [showAvatarMenu, setShowAvatarMenu] = useState(false);
+  const avatarMenuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!showAvatarMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (avatarMenuRef.current && !avatarMenuRef.current.contains(e.target as Node)) {
+        setShowAvatarMenu(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [showAvatarMenu]);
   const knownInboxUidsRef = useRef<Set<number>>(new Set());
 
   useEffect(() => {
@@ -425,6 +443,17 @@ export default function App() {
 
   const [showPrintPreview, setShowPrintPreview] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const composeEmojiRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!showEmojiPicker) return;
+    const onDown = (e: MouseEvent) => {
+      if (composeEmojiRef.current && !composeEmojiRef.current.contains(e.target as Node)) {
+        setShowEmojiPicker(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [showEmojiPicker]);
   const [composeEmojiCatIdx, setComposeEmojiCatIdx] = useState(0);
 
   function handlePrintMail(mail: EmailRecord) {
@@ -461,13 +490,26 @@ export default function App() {
     const d = localStorage.getItem("pm_density");
     return d === "compact" || d === "large" ? d : "normal";
   });
-  const [importantUids, setImportantUids] = useState<number[]>(() => {
+  type HighlightColor = "orange" | "yellow" | "emerald" | "sky" | "pink";
+  const [importantColors, setImportantColors] = useState<Record<number, HighlightColor>>(() => {
     try {
-      return JSON.parse(localStorage.getItem("pm_important_uids") || "[]");
+      const saved = localStorage.getItem("pm_important_colors");
+      if (saved) return JSON.parse(saved);
+      const legacy: number[] = JSON.parse(localStorage.getItem("pm_important_uids") || "[]");
+      const migrated: Record<number, HighlightColor> = {};
+      for (const uid of legacy) migrated[uid] = "orange";
+      return migrated;
     } catch {
-      return [];
+      return {};
     }
   });
+  const [hlPaletteUid, setHlPaletteUid] = useState<number | null>(null);
+  useEffect(() => {
+    if (hlPaletteUid === null) return;
+    const onDown = () => setHlPaletteUid(null);
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [hlPaletteUid]);
   const [labelMenuId, setLabelMenuId] = useState<string | null>(null);
   const [labelPrefs, setLabelPrefs] = useState<Record<string, { color?: string; showMode?: "show" | "unread" | "hide" }>>(() => {
     try {
@@ -513,12 +555,17 @@ export default function App() {
     }
   }
 
-  function toggleImportant(uid: number) {
-    setImportantUids((prev) => {
-      const next = prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid];
-      localStorage.setItem("pm_important_uids", JSON.stringify(next));
+  function setImportantColor(uid: number, color: HighlightColor | null) {
+    setImportantColors((prev) => {
+      const next = { ...prev };
+      if (!color) delete next[uid];
+      else next[uid] = color;
+      try {
+        localStorage.setItem("pm_important_colors", JSON.stringify(next));
+      } catch {}
       return next;
     });
+    setHlPaletteUid(null);
   }
 
   function startSenderColResize(e: React.MouseEvent) {
@@ -666,6 +713,25 @@ export default function App() {
   const [offlineMode, setOfflineMode] = useState<boolean>(
     () => localStorage.getItem("pm_offline_mode") === "1"
   );
+  const [scheduledItems, setScheduledItems] = useState<ScheduledItem[]>([]);
+  const [showScheduleMenu, setShowScheduleMenu] = useState(false);
+  const scheduleMenuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!showScheduleMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (scheduleMenuRef.current && !scheduleMenuRef.current.contains(e.target as Node)) {
+        setShowScheduleMenu(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [showScheduleMenu]);
+  const [showCustomScheduleModal, setShowCustomScheduleModal] = useState(false);
+  const [customScheduleDate, setCustomScheduleDate] = useState(() => {
+    const d = new Date(Date.now() + 86400 * 1000);
+    return d.toISOString().slice(0, 10);
+  });
+  const [customScheduleTime, setCustomScheduleTime] = useState("08:30");
   const [offlinePrepPct, setOfflinePrepPct] = useState<number | null>(null);
   const [offlinePrepStep, setOfflinePrepStep] = useState<string>("");
   const [networkDown, setNetworkDown] = useState<boolean>(() =>
@@ -2011,14 +2077,42 @@ export default function App() {
     }
   }
 
+  async function flushScheduledQueue() {
+    if (!isTauri() || offlineMode || !navigator.onLine) return;
+    try {
+      const list = await loadScheduled();
+      setScheduledItems(list);
+      const nowSec = Math.floor(Date.now() / 1000);
+      let sentCount = 0;
+      for (const item of list) {
+        if (item.scheduled_at <= nowSec) {
+          try {
+            await sendEmail(item.req);
+            await removeScheduled(item.id);
+            sentCount++;
+          } catch {
+            // retry on next tick
+          }
+        }
+      }
+      if (sentCount > 0) {
+        setScheduledItems(await loadScheduled());
+        notify(`⏰ Se enviaron ${sentCount} correo(s) programado(s)`);
+        handleSync();
+      }
+    } catch {}
+  }
+
   useEffect(() => {
     if (isTauri()) {
       loadOutbox().then(setOutboxItems).catch(() => {});
+      loadScheduled().then(setScheduledItems).catch(() => {});
     }
     const onOnline = () => {
       setNetworkDown(false);
       if (!offlineMode) {
         flushOutboxQueue();
+        flushScheduledQueue();
       }
     };
     const onOffline = () => {
@@ -2026,17 +2120,21 @@ export default function App() {
     };
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
+    const schedIv = setInterval(() => {
+      if (!offlineMode && navigator.onLine) flushScheduledQueue();
+    }, 30_000);
     return () => {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
+      clearInterval(schedIv);
     };
   }, [offlineMode]);
 
   useEffect(() => {
     if (!isTauri()) return;
     const hasUnread = (unreadCounts["inbox"] || 0) > 0;
-    setTaskbarUnreadBadge(hasUnread).catch(() => {});
-  }, [unreadCounts]);
+    setTaskbarUnreadBadge(hasUnread, chatUnreadCount > 0).catch(() => {});
+  }, [unreadCounts, chatUnreadCount]);
 
   useEffect(() => {
     const activeKey = currentLabel || currentFolder;
@@ -3287,6 +3385,44 @@ export default function App() {
     notify("✓ Envío cancelado — podés editar tu correo");
   }
 
+  async function handleScheduleSend(scheduledAtSec: number) {
+    if (!composeTo.trim()) return notify("Ingresá un destinatario");
+    const plainText = composeEditorRef.current ? composeEditorRef.current.innerText : composeBody;
+    const htmlBody = composeEditorRef.current ? composeEditorRef.current.innerHTML : composeBodyHtml;
+    const req = {
+      to: composeTo.trim(),
+      cc: composeCc.trim(),
+      bcc: composeBcc.trim(),
+      subject: composeSubject.trim() || "(Sin asunto)",
+      body: plainText,
+      body_html: htmlBody || undefined,
+      attachments: composeFiles.map((f) => ({
+        filename: f.filename,
+        content_base64: f.content_base64,
+        content_type: f.content_type,
+      })),
+    };
+    const item: ScheduledItem = {
+      id: `sched_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      req,
+      scheduled_at: scheduledAtSec,
+      created_at: Math.floor(Date.now() / 1000),
+    };
+    if (isTauri()) {
+      const updated = await enqueueScheduled(item);
+      setScheduledItems(updated);
+    } else {
+      setScheduledItems((prev) => [...prev, item].sort((a, b) => a.scheduled_at - b.scheduled_at));
+    }
+    discardActiveDraft();
+    setComposeIsReplyAll(false);
+    setComposeOpen(false);
+    setShowScheduleMenu(false);
+    setShowCustomScheduleModal(false);
+    const whenStr = formatLocalDateTime(scheduledAtSec, "", true);
+    notify(`⏰ Correo programado para ${whenStr} (recordá tener la app abierta a esa hora)`);
+  }
+
   async function handleSend() {
     if (!composeTo.trim()) return notify("Ingresá un destinatario");
     if (!composeSubject.trim()) {
@@ -3656,7 +3792,11 @@ export default function App() {
             {(searchQuery || hasActiveAdvFilters) && (
               <button
                 onClick={clearAdvSearch}
-                className="text-xs px-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                className={`text-xs transition mr-1 cursor-pointer ${
+                  hasActiveAdvFilters
+                    ? "w-6 h-6 rounded-full bg-red-500/20 hover:bg-red-500/35 text-red-400 border border-red-500/50 flex items-center justify-center font-bold shadow-sm"
+                    : "px-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                }`}
                 title="Limpiar búsqueda y filtros"
               >
                 ✕
@@ -3681,7 +3821,9 @@ export default function App() {
             <button
               onClick={() => setShowAdvSearch((v) => !v)}
               className={`relative flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold transition shrink-0 cursor-pointer ${
-                showAdvSearch || hasActiveAdvFilters
+                hasActiveAdvFilters
+                  ? "bg-blue-600 text-white shadow-sm ring-2 ring-amber-400/80 filter-beat"
+                  : showAdvSearch
                   ? "bg-blue-600 text-white shadow-sm ring-2 ring-blue-400/40"
                   : "bg-blue-600/90 hover:bg-blue-500 text-white shadow-sm"
               }`}
@@ -4039,7 +4181,7 @@ export default function App() {
           >
             Configurar
           </button>
-          <div className="relative">
+          <div ref={avatarMenuRef} className="relative">
             <button
               onClick={() => setShowAvatarMenu((v) => !v)}
               title={config.gmail_email || config.smtp_email || "Perfil de usuario"}
@@ -4157,7 +4299,10 @@ export default function App() {
       )}
 
       {/* BODY */}
-      <div className="flex-1 flex min-h-0 px-2 pb-2 gap-2 overflow-hidden">
+      <div
+        style={offlineMode ? { filter: "grayscale(82%) contrast(0.94)" } : undefined}
+        className="flex-1 flex min-h-0 px-2 pb-2 gap-2 overflow-hidden transition-[filter] duration-200"
+      >
         {/* SIDEBAR */}
         <aside
           style={{ width: sidebarCollapsed ? 64 : sidebarWidth }}
@@ -4191,6 +4336,7 @@ export default function App() {
             onClick={() => {
               setSidebarCollapsed((v) => {
                 const next = !v;
+                if (next) setSideApp(null);
                 try { localStorage.setItem("pm_sidebar_collapsed", next ? "1" : "0"); } catch {}
                 return next;
               });
@@ -4260,18 +4406,30 @@ export default function App() {
               { id: "inbox", name: "Recibidos", icon: "📥" },
               { id: "starred", name: "Destacados", icon: "☆" },
               { id: "sent", name: "Enviados", icon: "➤" },
+              { id: "scheduled", name: "Programados", icon: "⏰" },
               { id: "drafts", name: "Borradores", icon: "📄" },
               { id: "archived", name: "Archivados", icon: "📦" },
               { id: "spam", name: "Spam", icon: "🚫" },
               { id: "trash", name: "Papelera", icon: "🗑️" },
             ].map((f) => {
-              const badgeCount = f.id === "drafts" ? localDrafts.length + (unreadCounts[f.id] || 0) : (unreadCounts[f.id] || 0);
+              const badgeCount =
+                f.id === "drafts"
+                  ? localDrafts.length + (unreadCounts[f.id] || 0)
+                  : f.id === "scheduled"
+                  ? scheduledItems.length
+                  : (unreadCounts[f.id] || 0);
               const isSpamFlare = f.id === "spam" && badgeCount > 0;
               return (
               <button
                 key={f.id}
                 title={badgeCount > 0 ? `${f.name} (${badgeCount})` : f.name}
-                onClick={() => { setCurrentFolder(f.id); setCurrentLabel(null); setReadingFull(false); setCurrentPage(0); if (isTauri()) handleSync(f.id); }}
+                onClick={() => {
+                  setCurrentFolder(f.id);
+                  setCurrentLabel(null);
+                  setReadingFull(false);
+                  setCurrentPage(0);
+                  if (isTauri() && f.id !== "scheduled") handleSync(f.id);
+                }}
                 onDragOver={(e) => {
                   if (f.id !== "drafts") e.preventDefault();
                 }}
@@ -4433,7 +4591,7 @@ export default function App() {
                     return (
                       <div key={node.fullPath} className="relative group">
                         <div
-                          title={node.segment}
+                          title={unread > 0 ? `${node.segment} (${unread})` : node.segment}
                           onClick={() => {
                             if (l) {
                               setCurrentLabel(l.id);
@@ -4449,11 +4607,16 @@ export default function App() {
                             const uid = Number(e.dataTransfer.getData("text/plain"));
                             if (uid) handleMoveToLabel(uid, l.id);
                           }}
-                          className={`w-full flex items-center justify-center px-2 py-2 rounded-full transition cursor-pointer ${
+                          className={`relative w-full flex items-center justify-center px-2 py-2 rounded-full transition cursor-pointer ${
                             l && currentLabel === l.id ? "bg-[var(--primary)]/20 font-semibold" : "hover:bg-[var(--secondary)]"
                           }`}
                         >
                           <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: dotColor }} />
+                          {unread > 0 && (
+                            <span className="absolute -top-0.5 right-1 text-[9px] px-1 py-0 font-bold rounded-full bg-[var(--primary)]/25 text-[var(--primary)]">
+                              {unread}
+                            </span>
+                          )}
                         </div>
                       </div>
                     );
@@ -5081,8 +5244,8 @@ export default function App() {
                 }}
               >
                 {/* Outlook-style Resizable & Swappable Column Header */}
-                <div className="sticky top-0 z-10 bg-[var(--sidebar)] border-b border-[var(--border)] px-3 py-1 flex items-center gap-2 text-[11px] text-[var(--muted-foreground)] select-none">
-                  <span className="w-[74px] shrink-0" />
+                <div className="sticky top-0 z-10 bg-[var(--sidebar)] border-b border-[var(--border)] px-3 py-1 flex items-center gap-2.5 text-[11px] text-[var(--muted-foreground)] select-none">
+                  <span className="w-[82px] shrink-0" />
                   {colOrder.map((colKey, colIdx) => {
                     const swapBtns = (
                       <span className="inline-flex items-center gap-0.5 ml-1 opacity-60 hover:opacity-100">
@@ -5112,7 +5275,7 @@ export default function App() {
                       return (
                         <div
                           key="sender"
-                          className="shrink-0 flex items-center justify-between pr-1 font-medium"
+                          className="shrink-0 flex items-center justify-between pr-1.5 font-medium"
                           style={{ width: senderColWidth }}
                         >
                           <span className="truncate flex items-center">
@@ -5136,7 +5299,12 @@ export default function App() {
                       );
                     }
                     return (
-                      <div key="date" className="w-[122px] shrink-0 font-medium flex items-center justify-end">
+                      <div
+                        key="date"
+                        className={`w-[92px] shrink-0 font-medium flex items-center px-1 ${
+                          colIdx === colOrder.length - 1 ? "justify-end" : "justify-start"
+                        }`}
+                      >
                         <span>Fecha</span>
                         {swapBtns}
                       </div>
@@ -5144,6 +5312,62 @@ export default function App() {
                   })}
                 </div>
 
+                {!currentLabel && currentFolder === "scheduled" ? (
+                  <div className="p-4 space-y-3">
+                    <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 flex items-center justify-between gap-2">
+                      <span>⏰ Los correos programados se envían por Allytech SMTP automáticamente al llegar la hora (requiere tener la app abierta; si la PC estaba apagada, salen apenas la abras).</span>
+                    </div>
+                    {scheduledItems.length === 0 ? (
+                      <div className="py-12 text-center text-xs text-[var(--muted-foreground)]">
+                        No tenés correos programados. Usá la flechita <strong>▾</strong> al lado de <strong>Enviar</strong> en Redactar.
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {scheduledItems.map((item) => (
+                          <div key={item.id} className="p-3 rounded-xl bg-[var(--card)] border border-[var(--border)] flex items-center justify-between gap-3 text-xs">
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="font-semibold truncate">Para: {item.req.to}</div>
+                              <div className="truncate text-[var(--foreground)]">{item.req.subject}</div>
+                              <div className="text-[11px] text-amber-400 font-medium">
+                                ⏰ Sale: {formatLocalDateTime(item.scheduled_at, "", true)}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await sendEmail(item.req);
+                                    if (isTauri()) setScheduledItems(await removeScheduled(item.id));
+                                    else setScheduledItems((prev) => prev.filter((x) => x.id !== item.id));
+                                    notify("✓ Correo programado enviado ahora");
+                                  } catch (e: any) {
+                                    notify(`Error enviando: ${e}`);
+                                  }
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold cursor-pointer"
+                              >
+                                📤 Enviar ya
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (isTauri()) setScheduledItems(await removeScheduled(item.id));
+                                  else setScheduledItems((prev) => prev.filter((x) => x.id !== item.id));
+                                  notify("✓ Envío programado cancelado");
+                                }}
+                                className="px-2.5 py-1 rounded-lg border border-[var(--border)] text-red-400 hover:bg-red-500/15 cursor-pointer"
+                              >
+                                🗑️ Cancelar
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                <>
                 {syncing && pagedEmails.length === 0 && (
                   <div className="flex flex-col items-center justify-center py-16 gap-3 text-center">
                     <div className="w-10 h-10 rounded-full border-2 border-[var(--primary)]/30 border-t-[var(--primary)] animate-spin" />
@@ -5153,7 +5377,24 @@ export default function App() {
                 )}
 
                 {pagedEmails.map((m, idx) => {
-                  const isImp = importantUids.includes(m.uid);
+                  const hlColor = importantColors[m.uid];
+                  const isImp = Boolean(hlColor);
+                  const isLight = activeTheme.includes("light");
+                  const hlHexMap: Record<HighlightColor, string> = {
+                    orange: isLight ? "#ea580c" : "#fb923c",
+                    yellow: isLight ? "#ca8a04" : "#facc15",
+                    emerald: isLight ? "#059669" : "#34d399",
+                    sky: isLight ? "#0284c7" : "#38bdf8",
+                    pink: isLight ? "#db2777" : "#f472b6",
+                  };
+                  const hlBgMap: Record<HighlightColor, string> = {
+                    orange: isLight ? "rgba(234,88,12,0.14)" : "rgba(251,146,60,0.20)",
+                    yellow: isLight ? "rgba(202,138,4,0.14)" : "rgba(250,204,21,0.18)",
+                    emerald: isLight ? "rgba(5,150,105,0.13)" : "rgba(52,211,153,0.18)",
+                    sky: isLight ? "rgba(2,132,199,0.13)" : "rgba(56,189,248,0.18)",
+                    pink: isLight ? "rgba(219,39,119,0.13)" : "rgba(244,114,182,0.18)",
+                  };
+                  const hlHex = hlColor ? hlHexMap[hlColor] : undefined;
                   const densityCls =
                     listDensity === "compact"
                       ? "py-1 text-[11px]"
@@ -5181,29 +5422,22 @@ export default function App() {
                     onClick={() => handleOpenMail(m, layoutMode === "gmail")}
                     onDoubleClick={() => handleOpenMail(m, true)}
                     style={
-                      isImp
+                      hlColor
                         ? {
-                            background: activeTheme.includes("light")
-                              ? "linear-gradient(90deg, rgba(234,88,12,0.15) 0%, rgba(234,88,12,0.03) 85%)"
-                              : "linear-gradient(90deg, rgba(251,146,60,0.22) 0%, rgba(251,146,60,0.04) 85%)",
-                            borderLeft: `3px solid ${activeTheme.includes("light") ? "#ea580c" : "#fb923c"}`,
-                            boxShadow: activeTheme.includes("light")
-                              ? undefined
-                              : "inset 3px 0 12px rgba(251,146,60,0.20)",
+                            background: `linear-gradient(90deg, ${hlBgMap[hlColor]} 0%, transparent 85%)`,
+                            borderLeft: `3px solid ${hlHex}`,
                           }
                         : m.unread
                         ? {
-                            background: activeTheme.includes("light")
+                            background: isLight
                               ? "linear-gradient(90deg, rgba(2,132,199,0.14) 0%, rgba(2,132,199,0.03) 85%)"
                               : "linear-gradient(90deg, rgba(34,211,238,0.20) 0%, rgba(34,211,238,0.04) 85%)",
-                            borderLeft: `3px solid ${activeTheme.includes("light") ? "#0284c7" : "#22d3ee"}`,
-                            boxShadow: activeTheme.includes("light")
-                              ? undefined
-                              : "inset 3px 0 12px rgba(34,211,238,0.20)",
+                            borderLeft: `3px solid ${isLight ? "#0284c7" : "#22d3ee"}`,
+                            boxShadow: isLight ? undefined : "inset 3px 0 12px rgba(34,211,238,0.20)",
                           }
                         : undefined
                     }
-                    className={`px-3 ${densityCls} cursor-pointer hover:bg-[var(--secondary)]/60 flex items-center gap-2 ${
+                    className={`px-3 ${densityCls} cursor-pointer hover:bg-[var(--secondary)]/60 flex items-center gap-2.5 ${
                       m.uid === selectedUid ? "ring-1 ring-inset ring-[var(--primary)]/40 bg-[var(--primary)]/10" : ""
                     }`}
                   >
@@ -5231,23 +5465,65 @@ export default function App() {
                     >
                       {m.starred ? "★" : "☆"}
                     </button>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); toggleImportant(m.uid); }}
-                      title={isImp ? "Quitar marcador flúo" : "Marcar correo en Naranja Flúo (persistente)"}
-                      style={
-                        isImp
-                          ? {
-                              color: activeTheme.includes("light") ? "#ea580c" : "#fb923c",
-                              textShadow: activeTheme.includes("light") ? undefined : "0 0 8px #fb923c",
-                            }
-                          : undefined
-                      }
-                      className={`shrink-0 text-xs font-bold leading-none px-0.5 rounded cursor-pointer ${
-                        isImp ? "" : "text-[var(--muted-foreground)]/35 hover:text-orange-400"
-                      }`}
-                    >
-                      ⚡
-                    </button>
+                    <div className="relative shrink-0" onMouseDown={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setHlPaletteUid((prev) => (prev === m.uid ? null : m.uid));
+                        }}
+                        title="Resaltar correo con color"
+                        style={hlHex ? { color: hlHex } : undefined}
+                        className={`p-0.5 rounded hover:bg-[var(--secondary)] cursor-pointer transition ${
+                          hlHex ? "opacity-100" : "text-[var(--muted-foreground)]/45 hover:text-orange-400"
+                        }`}
+                      >
+                        <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="m9 11-6 6v3h9l3-3" />
+                          <path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" />
+                          <path d="M3 21h18" stroke={hlHex || "currentColor"} strokeWidth="2.5" />
+                        </svg>
+                      </button>
+                      {hlPaletteUid === m.uid && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="absolute left-6 top-1/2 -translate-y-1/2 z-40 flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[var(--card)] border border-[var(--border)] shadow-2xl"
+                        >
+                          {(
+                            [
+                              ["orange", "bg-orange-400", "Naranja"],
+                              ["yellow", "bg-yellow-400", "Amarillo"],
+                              ["emerald", "bg-emerald-400", "Verde"],
+                              ["sky", "bg-sky-400", "Celeste"],
+                              ["pink", "bg-pink-400", "Rosa"],
+                            ] as const
+                          ).map(([cKey, bgCls, lbl]) => (
+                            <button
+                              key={cKey}
+                              type="button"
+                              onClick={() => setImportantColor(m.uid, cKey)}
+                              className={`w-3.5 h-3.5 rounded-full ${bgCls} hover:scale-125 transition cursor-pointer ${
+                                hlColor === cKey ? "ring-2 ring-white" : ""
+                              }`}
+                              title={lbl}
+                            />
+                          ))}
+                          {hlColor && (
+                            <>
+                              <span className="w-px h-3 bg-[var(--border)] mx-0.5" />
+                              <button
+                                type="button"
+                                onClick={() => setImportantColor(m.uid, null)}
+                                className="text-[11px] text-[var(--muted-foreground)] hover:text-red-400 font-bold px-0.5 cursor-pointer"
+                                title="Quitar resaltado"
+                              >
+                                ✕
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
                     {m.unread && (
                       <span
                         className="w-2 h-2 rounded-full shrink-0"
@@ -5267,7 +5543,7 @@ export default function App() {
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
-                    {colOrder.map((colKey) => {
+                    {colOrder.map((colKey, colIdx) => {
                       if (colKey === "sender") {
                         return (
                           <span
@@ -5346,16 +5622,22 @@ export default function App() {
                         );
                       }
                       return (
-                        <div key="date" className="w-[122px] shrink-0 flex items-center justify-end gap-1.5">
+                        <div
+                          key="date"
+                          className={`w-[92px] shrink-0 flex items-center gap-1.5 px-1 ${
+                            colIdx === colOrder.length - 1 ? "justify-end" : "justify-start"
+                          }`}
+                        >
                           {(m.has_attachments || (m.attachments && m.attachments.length > 0)) && (
                             <span title="Tiene archivos adjuntos" className="shrink-0 text-[var(--muted-foreground)]">
                               📎
                             </span>
                           )}
                           <span
+                            title={formatLocalDateTime(m.timestamp, m.date_display, true)}
                             style={
-                              isImp
-                                ? { color: activeTheme.includes("light") ? "#ea580c" : "#fb923c" }
+                              hlHex
+                                ? { color: hlHex }
                                 : m.unread
                                 ? { color: activeTheme.includes("light") ? "#0284c7" : "#22d3ee" }
                                 : undefined
@@ -5371,6 +5653,8 @@ export default function App() {
                   </React.Fragment>
                   );
                 })}
+                </>
+                )}
               </section>
             )}
 
@@ -6051,6 +6335,7 @@ export default function App() {
         )}
 
         {/* RIGHT VERTICAL RAIL */}
+        {!sidebarCollapsed && (
         <aside className="w-11 shrink-0 flex flex-col items-center py-2 gap-3">
           <button
             onClick={() => openSideApp("calendar")}
@@ -6110,6 +6395,7 @@ export default function App() {
             </svg>
           </button>
         </aside>
+        )}
       </div>
 
       {/* FLOATING COMPOSE (Movable & Resizable Windows-style) */}
@@ -6499,19 +6785,89 @@ export default function App() {
               </div>
               <div className="px-4 py-2.5 border-t border-[var(--border)] flex justify-between items-center relative">
                 <div className="flex items-center gap-2">
-                  <button
-                    onClick={handleSend}
-                    disabled={sending}
-                    className="group inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-semibold hover:brightness-110 transition cursor-pointer"
-                  >
-                    <span>{sending ? "Enviando..." : "Enviar"}</span>
-                    {!sending && (
-                      <svg className="anim-plane w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M22 2L11 13" />
-                        <path d="M22 2L15 22L11 13L2 9L22 2Z" />
-                      </svg>
+                  <div ref={scheduleMenuRef} className="relative inline-flex rounded-full shadow-sm">
+                    <button
+                      onClick={handleSend}
+                      disabled={sending}
+                      className="group inline-flex items-center gap-1.5 pl-4 pr-3 py-1.5 rounded-l-full bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-semibold hover:brightness-110 transition cursor-pointer"
+                    >
+                      <span>{sending ? "Enviando..." : "Enviar"}</span>
+                      {!sending && (
+                        <svg className="anim-plane w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M22 2L11 13" />
+                          <path d="M22 2L15 22L11 13L2 9L22 2Z" />
+                        </svg>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sending}
+                      onClick={() => setShowScheduleMenu((v) => !v)}
+                      title="Programar envío"
+                      className="px-2 py-1.5 rounded-r-full bg-[var(--primary)] text-[var(--primary-foreground)] border-l border-white/25 hover:brightness-110 text-xs font-bold transition cursor-pointer"
+                    >
+                      ▾
+                    </button>
+                    {showScheduleMenu && (
+                      <div className="absolute left-0 bottom-full mb-2 z-50 w-60 rounded-xl bg-[var(--card)] border border-[var(--border)] shadow-2xl py-1.5 text-xs">
+                        <div className="px-3 py-1 text-[10px] font-semibold text-[var(--muted-foreground)] uppercase tracking-wider">
+                          ⏰ Programar envío
+                        </div>
+                        {(() => {
+                          const now = new Date();
+                          const today18 = new Date(now);
+                          today18.setHours(18, 0, 0, 0);
+                          if (today18.getTime() <= now.getTime()) today18.setDate(today18.getDate() + 1);
+                          const tom0830 = new Date(now);
+                          tom0830.setDate(tom0830.getDate() + 1);
+                          tom0830.setHours(8, 30, 0, 0);
+                          const mon0900 = new Date(now);
+                          const daysUntilMon = ((8 - now.getDay()) % 7) || 7;
+                          mon0900.setDate(mon0900.getDate() + daysUntilMon);
+                          mon0900.setHours(9, 0, 0, 0);
+                          return (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleScheduleSend(Math.floor(today18.getTime() / 1000))}
+                                className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)] flex justify-between cursor-pointer"
+                              >
+                                <span>Hoy / Próximo 18:00</span>
+                                <span className="text-[var(--muted-foreground)]">{today18.toLocaleDateString("es-AR", { day: "2-digit", month: "2-digit" })} 18:00</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleScheduleSend(Math.floor(tom0830.getTime() / 1000))}
+                                className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)] flex justify-between cursor-pointer"
+                              >
+                                <span>Mañana a la mañana</span>
+                                <span className="text-[var(--muted-foreground)]">08:30</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleScheduleSend(Math.floor(mon0900.getTime() / 1000))}
+                                className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)] flex justify-between cursor-pointer"
+                              >
+                                <span>Lunes temprano</span>
+                                <span className="text-[var(--muted-foreground)]">09:00</span>
+                              </button>
+                            </>
+                          );
+                        })()}
+                        <div className="border-t border-[var(--border)] my-1" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowScheduleMenu(false);
+                            setShowCustomScheduleModal(true);
+                          }}
+                          className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)] text-[var(--primary)] font-semibold cursor-pointer"
+                        >
+                          📅 Elegir fecha y hora...
+                        </button>
+                      </div>
                     )}
-                  </button>
+                  </div>
                   <label className="group cursor-pointer p-1.5 rounded-full hover:bg-[var(--secondary)]" title="Adjuntar archivos">
                     <span className="anim-clip inline-block">📎</span>
                     <input type="file" multiple className="hidden" onChange={(e) => handleAttachFiles(e.target.files)} />
@@ -6526,7 +6882,7 @@ export default function App() {
                   </button>
                 </div>
                 {showEmojiPicker && (
-                  <div className="absolute left-3 bottom-full mb-2 z-50 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl p-2.5 w-72 space-y-2">
+                  <div ref={composeEmojiRef} className="absolute left-3 bottom-full mb-2 z-50 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl p-2.5 w-72 space-y-2">
                     <div className="flex items-center justify-between border-b border-[var(--border)] pb-1.5">
                       <div className="flex gap-1">
                         {EMOJI_CATEGORIES.map((cat, idx) => (
@@ -7602,6 +7958,57 @@ export default function App() {
                   {meetingSaving ? "Agendando..." : "Enviar invitación"}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL PROGRAMAR ENVÍO PERSONALIZADO */}
+      {showCustomScheduleModal && (
+        <div className="fixed inset-0 bg-black/60 z-[60] flex items-center justify-center p-4" onClick={() => setShowCustomScheduleModal(false)}>
+          <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 w-full max-w-sm space-y-3 text-xs shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between border-b border-[var(--border)] pb-2">
+              <h3 className="text-sm font-bold flex items-center gap-1.5"><span>⏰</span> Programar envío</h3>
+              <button onClick={() => setShowCustomScheduleModal(false)} className="px-2 py-0.5 rounded hover:bg-[var(--secondary)]">✕</button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[var(--muted-foreground)] mb-1">Fecha:</label>
+                <input
+                  type="date"
+                  value={customScheduleDate}
+                  onChange={(e) => setCustomScheduleDate(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)]"
+                />
+              </div>
+              <div>
+                <label className="block text-[var(--muted-foreground)] mb-1">Hora:</label>
+                <input
+                  type="time"
+                  value={customScheduleTime}
+                  onChange={(e) => setCustomScheduleTime(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)]"
+                />
+              </div>
+            </div>
+            <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300">
+              ⚠️ Requiere tener Putruele Mail abierto a esa hora (si la PC estaba apagada, sale apenas la abras).
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
+              <button type="button" onClick={() => setShowCustomScheduleModal(false)} className="px-3 py-1.5 rounded-lg border border-[var(--border)]">Cancelar</button>
+              <button
+                type="button"
+                onClick={() => {
+                  const tsMs = new Date(`${customScheduleDate}T${customScheduleTime}:00`).getTime();
+                  if (!Number.isFinite(tsMs) || tsMs <= Date.now()) {
+                    return notify("Elegí una fecha y hora futura");
+                  }
+                  handleScheduleSend(Math.floor(tsMs / 1000));
+                }}
+                className="px-4 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold cursor-pointer"
+              >
+                ⏰ Confirmar
+              </button>
             </div>
           </div>
         </div>

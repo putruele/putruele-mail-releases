@@ -65,6 +65,13 @@ body {
 .anim-mag-pulse {
   animation: magPulse 0.7s ease-in-out infinite;
 }
+@keyframes filterBeat {
+  0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.55); }
+  50% { transform: scale(1.06); box-shadow: 0 0 12px 2px rgba(251, 191, 36, 0.8); }
+}
+.filter-beat {
+  animation: filterBeat 1.3s ease-in-out infinite;
+}
 @keyframes planeFly {
   0%, 100% { transform: translate(0, 0) rotate(0deg); }
   45% { transform: translate(4px, -3px) rotate(-8deg) scale(1.1); }

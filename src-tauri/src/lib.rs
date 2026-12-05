@@ -1008,36 +1008,76 @@ async fn get_user_avatar() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-fn set_taskbar_unread_badge(app: tauri::AppHandle, has_unread: bool) -> Result<(), String> {
+fn set_taskbar_unread_badge(
+    app: tauri::AppHandle,
+    has_unread: bool,
+    chat_unread: Option<bool>,
+) -> Result<(), String> {
+    let has_chat = chat_unread.unwrap_or(false);
     #[cfg(target_os = "windows")]
     {
         use tauri::Manager;
         if let Some(win) = app.get_webview_window("main") {
-            if !has_unread {
+            if !has_unread && !has_chat {
                 let _ = win.set_overlay_icon(None);
             } else {
-                // Draw a crisp 32x32 glowing orange dot (#f97316) with dark border
                 let size: usize = 32;
                 let mut rgba = vec![0u8; size * size * 4];
-                let center = 15.5_f32;
-                for y in 0..size {
-                    for x in 0..size {
-                        let dx = x as f32 - center;
-                        let dy = y as f32 - center;
-                        let dist = (dx * dx + dy * dy).sqrt();
-                        let idx = (y * size + x) * 4;
-                        if dist <= 11.5 {
-                            // Bright orange flúo #f97316 with subtle highlight
-                            rgba[idx] = 249;
-                            rgba[idx + 1] = 115;
-                            rgba[idx + 2] = 22;
-                            rgba[idx + 3] = 255;
-                        } else if dist <= 14.5 {
-                            // Dark contrast ring #14171f
-                            rgba[idx] = 20;
-                            rgba[idx + 1] = 23;
-                            rgba[idx + 2] = 31;
-                            rgba[idx + 3] = 255;
+                if has_chat {
+                    // Opción 3: Mini globito verde de Chat (#10b981) con 3 puntitos blancos
+                    let cx = 15.5_f32;
+                    let cy = 14.5_f32;
+                    for y in 0..size {
+                        for x in 0..size {
+                            let dx = (x as f32 - cx) / 13.0;
+                            let dy = (y as f32 - cy) / 11.0;
+                            let d = (dx * dx + dy * dy).sqrt();
+                            let in_tail = x >= 5 && x <= 12 && y >= 22 && y <= 28 && (y as i32 - 22) <= (12 - x as i32);
+                            let idx = (y * size + x) * 4;
+                            if d <= 0.88 || in_tail {
+                                // 3 white dots inside bubble
+                                let is_dot = ((x as f32 - 10.5).hypot(y as f32 - 14.5) <= 1.7)
+                                    || ((x as f32 - 15.5).hypot(y as f32 - 14.5) <= 1.7)
+                                    || ((x as f32 - 20.5).hypot(y as f32 - 14.5) <= 1.7);
+                                if is_dot && !in_tail {
+                                    rgba[idx] = 255;
+                                    rgba[idx + 1] = 255;
+                                    rgba[idx + 2] = 255;
+                                    rgba[idx + 3] = 255;
+                                } else {
+                                    rgba[idx] = 16;
+                                    rgba[idx + 1] = 185;
+                                    rgba[idx + 2] = 129;
+                                    rgba[idx + 3] = 255;
+                                }
+                            } else if d <= 1.05 {
+                                rgba[idx] = 15;
+                                rgba[idx + 1] = 23;
+                                rgba[idx + 2] = 42;
+                                rgba[idx + 3] = 255;
+                            }
+                        }
+                    }
+                } else {
+                    // Draw a crisp 32x32 glowing orange dot (#f97316) with dark border
+                    let center = 15.5_f32;
+                    for y in 0..size {
+                        for x in 0..size {
+                            let dx = x as f32 - center;
+                            let dy = y as f32 - center;
+                            let dist = (dx * dx + dy * dy).sqrt();
+                            let idx = (y * size + x) * 4;
+                            if dist <= 11.5 {
+                                rgba[idx] = 249;
+                                rgba[idx + 1] = 115;
+                                rgba[idx + 2] = 22;
+                                rgba[idx + 3] = 255;
+                            } else if dist <= 14.5 {
+                                rgba[idx] = 20;
+                                rgba[idx + 1] = 23;
+                                rgba[idx + 2] = 31;
+                                rgba[idx + 3] = 255;
+                            }
                         }
                     }
                 }
@@ -1048,7 +1088,7 @@ fn set_taskbar_unread_badge(app: tauri::AppHandle, has_unread: bool) -> Result<(
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (app, has_unread);
+        let _ = (app, has_unread, has_chat);
     }
     Ok(())
 }
@@ -1068,6 +1108,23 @@ fn enqueue_outbox(item: models::OutboxItem) -> Result<Vec<models::OutboxItem>, S
 fn remove_outbox(id: String) -> Result<Vec<models::OutboxItem>, String> {
     db::remove_outbox(&id)?;
     db::load_outbox()
+}
+
+#[tauri::command]
+fn load_scheduled() -> Result<Vec<models::ScheduledItem>, String> {
+    db::load_scheduled()
+}
+
+#[tauri::command]
+fn enqueue_scheduled(item: models::ScheduledItem) -> Result<Vec<models::ScheduledItem>, String> {
+    db::enqueue_scheduled(&item)?;
+    db::load_scheduled()
+}
+
+#[tauri::command]
+fn remove_scheduled(id: String) -> Result<Vec<models::ScheduledItem>, String> {
+    db::remove_scheduled(&id)?;
+    db::load_scheduled()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1130,6 +1187,9 @@ pub fn run() {
             load_outbox,
             enqueue_outbox,
             remove_outbox,
+            load_scheduled,
+            enqueue_scheduled,
+            remove_scheduled,
             open_google_chat_window,
             open_google_calendar_window,
             fetch_ics_events,

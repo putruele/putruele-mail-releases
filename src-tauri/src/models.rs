@@ -321,3 +321,11 @@ pub struct CreateMeetingRequest {
     #[serde(default)]
     pub create_meet_link: bool,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScheduledItem {
+    pub id: String,
+    pub req: SendEmailRequest,
+    pub scheduled_at: i64,
+    pub created_at: i64,
+}

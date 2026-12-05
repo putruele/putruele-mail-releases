@@ -185,6 +185,17 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [showEmoji, setShowEmoji] = useState(false);
+  const chatEmojiRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!showEmoji) return;
+    const onDown = (e: MouseEvent) => {
+      if (chatEmojiRef.current && !chatEmojiRef.current.contains(e.target as Node)) {
+        setShowEmoji(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [showEmoji]);
   const [emojiCatIdx, setEmojiCatIdx] = useState(0);
   const [pendingFile, setPendingFile] = useState<{ file: File; previewUrl?: string } | null>(null);
   const [zoomImgUrl, setZoomImgUrl] = useState<string | null>(null);
@@ -1122,7 +1133,7 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
             />
           </label>
           {showEmoji && (
-            <div className="absolute bottom-14 left-3 z-30 bg-[#233138] border border-[#32434c] rounded-xl p-2 shadow-2xl w-72 space-y-2">
+            <div ref={chatEmojiRef} className="absolute bottom-14 left-3 z-30 bg-[#233138] border border-[#32434c] rounded-xl p-2 shadow-2xl w-72 space-y-2">
               <div className="flex gap-1 border-b border-[#32434c] pb-1.5">
                 {EMOJI_CATEGORIES.map((cat, idx) => (
                   <button
