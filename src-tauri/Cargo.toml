@@ -1,6 +1,6 @@
 [package]
 name = "putruele-mail"
-version = "0.1.39"
+version = "0.1.40"
 description = "Gestor de Correos Híbrido (IMAP Gmail + SMTP Allytech)"
 authors = ["Putruele Hnos"]
 edition = "2021"

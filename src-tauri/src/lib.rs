@@ -466,6 +466,11 @@ fn open_path_in_os(path: String, reveal_in_folder: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn load_cached_labels() -> Result<Vec<LabelInfo>, String> {
+    db::load_labels_cache()
+}
+
+#[tauri::command]
 async fn sync_labels() -> Result<Vec<LabelInfo>, String> {
     tokio::task::spawn_blocking(move || {
         let cfg = db::load_config()?;
@@ -1173,6 +1178,7 @@ pub fn run() {
             prepare_attachment_drag_file,
             prepare_email_drag_file,
             open_path_in_os,
+            load_cached_labels,
             sync_labels,
             create_gmail_label,
             rename_gmail_label,

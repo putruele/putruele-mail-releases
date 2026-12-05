@@ -123,6 +123,10 @@ export async function prepareEmailDragFile(
   return invoke("prepare_email_drag_file", { filename, htmlContent });
 }
 
+export async function loadCachedLabels(): Promise<LabelInfo[]> {
+  return invoke("load_cached_labels");
+}
+
 export async function syncLabels(): Promise<LabelInfo[]> {
   return invoke("sync_labels");
 }

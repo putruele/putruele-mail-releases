@@ -70,6 +70,7 @@ import {
   setUnread,
   setUnreadBatch,
   syncFolder,
+  loadCachedLabels,
   syncLabels,
   testImap,
   testSmtp,
@@ -97,7 +98,7 @@ import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.39";
+const APP_VERSION = "0.1.40";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -2030,6 +2031,7 @@ export default function App() {
         if (cfg.gmail_email) {
           const cached = await loadCachedFolder("inbox");
           if (cached.length > 0) setEmails(cached);
+          loadCachedLabels().then((lbls) => { if (lbls.length > 0) setLabels(lbls); }).catch(() => {});
           getUnreadCounts().then(setUnreadCounts).catch(() => {});
           getGmailQuota().then(setGmailQuota).catch(() => {});
           handleSync("inbox");
