@@ -58,6 +58,13 @@ body {
   50% { width: 14px; opacity: 1; }
   100% { width: 0; opacity: 0.2; }
 }
+@keyframes magPulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.22) rotate(-8deg); }
+}
+.anim-mag-pulse {
+  animation: magPulse 0.7s ease-in-out infinite;
+}
 @keyframes planeFly {
   0%, 100% { transform: translate(0, 0) rotate(0deg); }
   45% { transform: translate(4px, -3px) rotate(-8deg) scale(1.1); }

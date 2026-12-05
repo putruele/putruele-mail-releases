@@ -196,9 +196,9 @@ export function CasioCalculator({ onClose, notify }: CasioCalculatorProps) {
         title="Arrastrá para mover la calculadora"
       >
         <div>
-          <div className="text-sm font-black tracking-[0.18em] text-white leading-none">CASIO</div>
+          <div className="text-sm font-black tracking-[0.14em] text-white leading-none">CALCULADORA</div>
           <div className="text-[9px] tracking-wider text-slate-400 mt-1">
-            ELECTRONIC CALCULATOR <span className="text-sky-400 font-bold">fx-90s</span>
+            CIENTÍFICA / OFICINA
           </div>
         </div>
         <div className="flex flex-col items-end gap-0.5">

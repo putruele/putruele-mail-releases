@@ -319,6 +319,22 @@ export async function removeOutbox(id: string): Promise<OutboxItem[]> {
   return invoke("remove_outbox", { id });
 }
 
+export async function getGmailVacation(): Promise<import("./types").VacationSettings> {
+  return invoke("get_gmail_vacation");
+}
+
+export async function setGmailVacation(
+  settings: import("./types").VacationSettings
+): Promise<void> {
+  return invoke("set_gmail_vacation", { settings });
+}
+
+export async function createMeetingInvite(
+  req: import("./types").CreateMeetingRequest
+): Promise<string> {
+  return invoke("create_meeting_invite", { req });
+}
+
 
 
 

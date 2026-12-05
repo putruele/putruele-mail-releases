@@ -96,7 +96,10 @@ CREATE POLICY "auth_read_my_messages" ON chat_messages FOR SELECT TO authenticat
     ))
   );
 CREATE POLICY "auth_insert_own_messages" ON chat_messages FOR INSERT TO authenticated
-  WITH CHECK (lower(sender_email) = lower(auth.jwt()->>'email'));`;
+  WITH CHECK (lower(sender_email) = lower(auth.jwt()->>'email'));
+DROP POLICY IF EXISTS "auth_delete_own_messages" ON chat_messages;
+CREATE POLICY "auth_delete_own_messages" ON chat_messages FOR DELETE TO authenticated
+  USING (lower(sender_email) = lower(auth.jwt()->>'email'));`;
 
 const DEFAULT_SUPABASE_URL = "https://tztlgmwmllhjhhzengrp.supabase.co";
 const DEFAULT_SUPABASE_ANON_KEY =
@@ -990,7 +993,7 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
             return (
               <div key={m.id} className={`flex ${mine ? "justify-end" : "justify-start"}`}>
                 <div
-                  className={`max-w-[72%] rounded-xl px-3 py-1.5 shadow text-xs leading-relaxed ${
+                  className={`group max-w-[72%] rounded-xl px-3 py-1.5 shadow text-xs leading-relaxed ${
                     mine
                       ? "bg-[#005c4b] text-[#e9edef] rounded-tr-none"
                       : "bg-[#202c33] text-[#e9edef] rounded-tl-none"
@@ -1029,7 +1032,26 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
                     )
                   ) : null}
                   {m.body && <div className="whitespace-pre-wrap break-words">{m.body}</div>}
-                  <div className="text-[10px] text-[#8696a0] text-right mt-0.5 flex items-center justify-end gap-1">
+                  <div className="text-[10px] text-[#8696a0] text-right mt-0.5 flex items-center justify-end gap-1.5">
+                    {mine && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!window.confirm("¿Eliminar este mensaje para todos?")) return;
+                          try {
+                            await supaFetch(`chat_messages?id=eq.${m.id}`, { method: "DELETE" });
+                            setMessages((prev) => prev.filter((x) => x.id !== m.id));
+                            onNotify("✓ Mensaje eliminado");
+                          } catch (e: any) {
+                            onNotify(`No se pudo eliminar: ${e?.message || e}`);
+                          }
+                        }}
+                        title="Eliminar mensaje para todos"
+                        className="opacity-0 group-hover:opacity-100 text-red-300 hover:text-red-200 transition cursor-pointer"
+                      >
+                        🗑️
+                      </button>
+                    )}
                     <span>
                       {new Date(m.created_at).toLocaleTimeString([], {
                         hour: "2-digit",

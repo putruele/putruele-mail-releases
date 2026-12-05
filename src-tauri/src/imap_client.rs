@@ -641,6 +641,7 @@ fn parse_fetched_message(msg: &imap::types::Fetch, folder: &str) -> Option<Email
     let from_raw = parsed.headers.get_first_value("From").unwrap_or_default();
     let (from_name, from_email) = parse_address(&from_raw);
     let to_email = parsed.headers.get_first_value("To").unwrap_or_default();
+    let cc_email = parsed.headers.get_first_value("Cc").unwrap_or_default();
     let subject = parsed
         .headers
         .get_first_value("Subject")
@@ -675,7 +676,7 @@ fn parse_fetched_message(msg: &imap::types::Fetch, folder: &str) -> Option<Email
 
     let ts = mailparse::dateparse(&date_raw).unwrap_or(0);
     let date_display = chrono::DateTime::from_timestamp(ts, 0)
-        .map(|dt| dt.format("%d %b").to_string())
+        .map(|dt| dt.format("%d %b %Y").to_string())
         .unwrap_or_else(|| date_raw.chars().take(12).collect());
 
     if attachments.is_empty() && !bs_atts.is_empty() {
@@ -690,6 +691,7 @@ fn parse_fetched_message(msg: &imap::types::Fetch, folder: &str) -> Option<Email
         from_name,
         from_email,
         to_email,
+        cc_email,
         subject,
         snippet,
         body_text,
@@ -1021,6 +1023,7 @@ pub fn fetch_single_email(
     let from_raw = parsed.headers.get_first_value("From").unwrap_or_default();
     let (from_name, from_email) = parse_address(&from_raw);
     let to_email = parsed.headers.get_first_value("To").unwrap_or_default();
+    let cc_email = parsed.headers.get_first_value("Cc").unwrap_or_default();
     let subject = parsed
         .headers
         .get_first_value("Subject")
@@ -1070,7 +1073,7 @@ pub fn fetch_single_email(
         .collect();
     let ts = mailparse::dateparse(&date_raw).unwrap_or(0);
     let date_display = chrono::DateTime::from_timestamp(ts, 0)
-        .map(|dt| dt.format("%d %b").to_string())
+        .map(|dt| dt.format("%d %b %Y").to_string())
         .unwrap_or_else(|| date_raw.chars().take(12).collect());
     let has_att = !attachments.is_empty();
 
@@ -1082,6 +1085,7 @@ pub fn fetch_single_email(
         from_name,
         from_email,
         to_email,
+        cc_email,
         subject,
         snippet,
         body_text,

@@ -115,6 +115,7 @@ export interface EmailRecord {
   from_name: string;
   from_email: string;
   to_email: string;
+  cc_email?: string;
   subject: string;
   snippet: string;
   body_text: string;
@@ -197,4 +198,23 @@ export interface StickyNote {
   mail_folder?: string | null;
   mail_subject?: string | null;
   remind_at?: number | null;
+}
+
+export interface VacationSettings {
+  enable_auto_reply: boolean;
+  response_subject: string;
+  response_body: string;
+  restrict_to_contacts: boolean;
+  start_time_ms?: number | null;
+  end_time_ms?: number | null;
+}
+
+export interface CreateMeetingRequest {
+  title: string;
+  start_iso: string;
+  end_iso: string;
+  location: string;
+  description: string;
+  attendees: string[];
+  create_meet_link: boolean;
 }

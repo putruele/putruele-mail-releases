@@ -173,6 +173,8 @@ pub struct EmailRecord {
     pub from_name: String,
     pub from_email: String,
     pub to_email: String,
+    #[serde(default)]
+    pub cc_email: String,
     pub subject: String,
     pub snippet: String,
     pub body_text: String,
@@ -287,4 +289,35 @@ pub struct OutboxItem {
     pub id: String,
     pub req: SendEmailRequest,
     pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VacationSettings {
+    #[serde(default)]
+    pub enable_auto_reply: bool,
+    #[serde(default)]
+    pub response_subject: String,
+    #[serde(default)]
+    pub response_body: String,
+    #[serde(default)]
+    pub restrict_to_contacts: bool,
+    #[serde(default)]
+    pub start_time_ms: Option<i64>,
+    #[serde(default)]
+    pub end_time_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateMeetingRequest {
+    pub title: String,
+    pub start_iso: String, // e.g. "2026-12-04T10:00:00-03:00"
+    pub end_iso: String,   // e.g. "2026-12-04T11:00:00-03:00"
+    #[serde(default)]
+    pub location: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub attendees: Vec<String>,
+    #[serde(default)]
+    pub create_meet_link: bool,
 }

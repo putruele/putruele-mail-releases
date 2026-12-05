@@ -909,6 +909,88 @@ async fn get_google_calendar() -> Result<Vec<CalendarEventInfo>, String> {
 }
 
 #[tauri::command]
+async fn get_gmail_vacation() -> Result<models::VacationSettings, String> {
+    let mut cfg = db::load_config()?;
+    let _ = oauth::refresh_access_token(&mut cfg).await;
+    oauth::fetch_gmail_vacation(&cfg.oauth_access_token).await
+}
+
+#[tauri::command]
+async fn set_gmail_vacation(settings: models::VacationSettings) -> Result<(), String> {
+    let mut cfg = db::load_config()?;
+    let _ = oauth::refresh_access_token(&mut cfg).await;
+    oauth::update_gmail_vacation(&cfg.oauth_access_token, &settings).await
+}
+
+#[tauri::command]
+async fn create_meeting_invite(req: models::CreateMeetingRequest) -> Result<String, String> {
+    let mut cfg = db::load_config()?;
+    let has_oauth = !cfg.oauth_access_token.is_empty() || !cfg.oauth_refresh_token.is_empty();
+    if has_oauth {
+        let _ = oauth::refresh_access_token(&mut cfg).await;
+        if !cfg.oauth_access_token.is_empty() {
+            let link = oauth::create_google_calendar_event(&cfg.oauth_access_token, &req).await?;
+            return Ok(format!("google:{link}"));
+        }
+    }
+
+    // Fallback sin OAuth2: enviar invitación estándar .ics por Allytech SMTP
+    let recipients: Vec<String> = req
+        .attendees
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s.contains('@'))
+        .collect();
+    if recipients.is_empty() {
+        return Err("Ingresá al menos un invitado con correo válido.".to_string());
+    }
+    let start_utc = chrono::DateTime::parse_from_rfc3339(&req.start_iso)
+        .map(|dt| dt.with_timezone(&chrono::Utc).format("%Y%m%dT%H%M%SZ").to_string())
+        .unwrap_or_else(|_| chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string());
+    let end_utc = chrono::DateTime::parse_from_rfc3339(&req.end_iso)
+        .map(|dt| dt.with_timezone(&chrono::Utc).format("%Y%m%dT%H%M%SZ").to_string())
+        .unwrap_or_else(|_| chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string());
+    let now_utc = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let uid = format!("pm-{}@putruele", chrono::Utc::now().timestamp_millis());
+    let organizer = if !cfg.smtp_email.is_empty() { &cfg.smtp_email } else { &cfg.gmail_email };
+    let mut attendee_lines = String::new();
+    for r in &recipients {
+        attendee_lines.push_str(&format!("ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:{r}\r\n"));
+    }
+    let clean_desc = req.description.replace('\r', "").replace('\n', "\\n");
+    let ics = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Putruele Mail//ES\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:{now_utc}\r\nDTSTART:{start_utc}\r\nDTEND:{end_utc}\r\nSUMMARY:{}\r\nLOCATION:{}\r\nDESCRIPTION:{clean_desc}\r\nORGANIZER:mailto:{organizer}\r\n{attendee_lines}END:VEVENT\r\nEND:VCALENDAR\r\n",
+        req.title.replace(['\r', '\n'], " "),
+        req.location.replace(['\r', '\n'], " "),
+    );
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(ics.as_bytes());
+    let body = format!(
+        "Te invito a la reunión: {}\nFecha/Hora: {} a {}\n{}\n\n{}",
+        req.title,
+        req.start_iso,
+        req.end_iso,
+        if req.location.trim().is_empty() { String::new() } else { format!("Lugar/Link: {}", req.location) },
+        req.description
+    );
+    let send_req = SendEmailRequest {
+        to: recipients.join(", "),
+        cc: String::new(),
+        bcc: String::new(),
+        subject: format!("Invitación: {}", req.title),
+        body,
+        body_html: None,
+        attachments: vec![models::SendAttachmentInput {
+            filename: "invitacion.ics".to_string(),
+            content_base64: b64,
+            content_type: "text/calendar; charset=utf-8; method=REQUEST".to_string(),
+        }],
+    };
+    let _ = smtp_client::send_via_allytech(&cfg, &send_req).await?;
+    Ok("ics".to_string())
+}
+
+#[tauri::command]
 async fn get_google_tasks() -> Result<Vec<TaskItemInfo>, String> {
     let mut cfg = db::load_config()?;
     let _ = oauth::refresh_access_token(&mut cfg).await;
@@ -1053,6 +1135,9 @@ pub fn run() {
             fetch_ics_events,
             get_gmail_quota,
             get_google_calendar,
+            get_gmail_vacation,
+            set_gmail_vacation,
+            create_meeting_invite,
             get_google_tasks,
             get_user_avatar,
             set_taskbar_unread_badge

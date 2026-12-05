@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
-const SCOPES: &str = "https://mail.google.com/ https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/contacts.readonly https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/tasks";
+const SCOPES: &str = "https://mail.google.com/ https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/contacts.readonly https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/tasks https://www.googleapis.com/auth/gmail.settings.basic";
 
 pub fn start_google_oauth(cfg: &mut AccountConfig) -> Result<String, String> {
     if cfg.oauth_client_id.trim().is_empty() {
@@ -359,6 +359,135 @@ pub async fn fetch_google_profile_photo(access_token: &str) -> Result<Option<Str
     }
     let v: Value = resp.json().await.map_err(|e| e.to_string())?;
     Ok(v["picture"].as_str().map(|s| s.to_string()))
+}
+
+pub async fn fetch_gmail_vacation(
+    access_token: &str,
+) -> Result<crate::models::VacationSettings, String> {
+    if access_token.is_empty() {
+        return Err("No hay sesión Google OAuth2 activa.".to_string());
+    }
+    let client = Client::new();
+    let resp = client
+        .get("https://gmail.googleapis.com/gmail/v1/users/me/settings/vacation")
+        .bearer_auth(access_token)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = resp.status();
+    let txt = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("HTTP {}: {}", status.as_u16(), txt));
+    }
+    let v: Value = serde_json::from_str(&txt).map_err(|e| e.to_string())?;
+    Ok(crate::models::VacationSettings {
+        enable_auto_reply: v["enableAutoReply"].as_bool().unwrap_or(false),
+        response_subject: v["responseSubject"].as_str().unwrap_or("").to_string(),
+        response_body: v["responseBodyPlainText"]
+            .as_str()
+            .or_else(|| v["responseBodyHtml"].as_str())
+            .unwrap_or("")
+            .to_string(),
+        restrict_to_contacts: v["restrictToContacts"].as_bool().unwrap_or(false),
+        start_time_ms: v["startTime"].as_str().and_then(|s| s.parse::<i64>().ok()).or_else(|| v["startTime"].as_i64()),
+        end_time_ms: v["endTime"].as_str().and_then(|s| s.parse::<i64>().ok()).or_else(|| v["endTime"].as_i64()),
+    })
+}
+
+pub async fn update_gmail_vacation(
+    access_token: &str,
+    settings: &crate::models::VacationSettings,
+) -> Result<(), String> {
+    if access_token.is_empty() {
+        return Err("No hay sesión Google OAuth2 activa.".to_string());
+    }
+    let mut payload = serde_json::json!({
+        "enableAutoReply": settings.enable_auto_reply,
+        "responseSubject": settings.response_subject,
+        "responseBodyPlainText": settings.response_body,
+        "restrictToContacts": settings.restrict_to_contacts,
+    });
+    if let Some(st) = settings.start_time_ms {
+        payload["startTime"] = serde_json::json!(st.to_string());
+    }
+    if let Some(et) = settings.end_time_ms {
+        payload["endTime"] = serde_json::json!(et.to_string());
+    }
+    let client = Client::new();
+    let resp = client
+        .put("https://gmail.googleapis.com/gmail/v1/users/me/settings/vacation")
+        .bearer_auth(access_token)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = resp.status();
+    if !status.is_success() {
+        let txt = resp.text().await.unwrap_or_default();
+        return Err(format!("HTTP {}: {}", status.as_u16(), txt));
+    }
+    Ok(())
+}
+
+pub async fn create_google_calendar_event(
+    access_token: &str,
+    req: &crate::models::CreateMeetingRequest,
+) -> Result<String, String> {
+    if access_token.is_empty() {
+        return Err("No hay sesión Google OAuth2 activa.".to_string());
+    }
+    let attendees: Vec<Value> = req
+        .attendees
+        .iter()
+        .map(|e| e.trim())
+        .filter(|e| !e.is_empty() && e.contains('@'))
+        .map(|e| serde_json::json!({ "email": e }))
+        .collect();
+
+    let mut payload = serde_json::json!({
+        "summary": req.title,
+        "location": req.location,
+        "description": req.description,
+        "start": { "dateTime": req.start_iso },
+        "end": { "dateTime": req.end_iso },
+        "attendees": attendees,
+    });
+
+    if req.create_meet_link {
+        let req_id = format!("pm_{}", chrono::Utc::now().timestamp_millis());
+        payload["conferenceData"] = serde_json::json!({
+            "createRequest": {
+                "requestId": req_id,
+                "conferenceSolutionKey": { "type": "hangoutsMeet" }
+            }
+        });
+    }
+
+    let url = if req.create_meet_link {
+        "https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1&sendUpdates=all"
+    } else {
+        "https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=all"
+    };
+
+    let client = Client::new();
+    let resp = client
+        .post(url)
+        .bearer_auth(access_token)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = resp.status();
+    let txt = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("HTTP {}: {}", status.as_u16(), txt));
+    }
+    let v: Value = serde_json::from_str(&txt).unwrap_or_default();
+    let meet_link = v["hangoutLink"]
+        .as_str()
+        .or_else(|| v["htmlLink"].as_str())
+        .unwrap_or("");
+    Ok(meet_link.to_string())
 }
 
 fn url_encode(s: &str) -> String {

@@ -52,12 +52,15 @@ import {
   renameGmailLabel,
   saveAttachmentToDownloads,
   saveAttachmentToPath,
+  createMeetingInvite,
+  getGmailVacation,
   saveConfig,
   saveContactGroup,
   saveStickyNote,
   searchCachedAttachments,
   sendEmail,
   sendNativeNotification,
+  setGmailVacation,
   setStarred,
   setTaskbarUnreadBadge,
   setUnread,
@@ -80,6 +83,7 @@ import type {
   QuotaInfo,
   StickyNote,
   TaskItemInfo,
+  VacationSettings,
 } from "./types";
 import { PutrueleChat, SUPABASE_CHAT_SQL, SUPABASE_CHAT_STRICT_RLS_SQL } from "./components/PutrueleChat";
 import { SignatureSettings } from "./components/SignatureSettings";
@@ -88,25 +92,18 @@ import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.35";
+const APP_VERSION = "0.1.37";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
   const d = new Date(ts * 1000);
   if (Number.isNaN(d.getTime())) return fallback;
   const timeStr = d.toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false });
+  const dateStr = d.toLocaleDateString("es-AR", { day: "2-digit", month: "short", year: "numeric" });
   if (full) {
-    const dateStr = d.toLocaleDateString("es-AR", { day: "2-digit", month: "short", year: "numeric" });
     return `${dateStr}, ${timeStr}`;
   }
-  const now = new Date();
-  const isToday =
-    d.getDate() === now.getDate() &&
-    d.getMonth() === now.getMonth() &&
-    d.getFullYear() === now.getFullYear();
-  if (isToday) return timeStr;
-  const shortDate = d.toLocaleDateString("es-AR", { day: "2-digit", month: "short" });
-  return `${shortDate} ${timeStr}`;
+  return `${dateStr} ${timeStr}`;
 }
 
 const COLOR_THEMES: Record<string, Record<string, string>> = {
@@ -736,6 +733,152 @@ export default function App() {
   }, [showAdvSearch]);
 
   const [showViewMenu, setShowViewMenu] = useState(false);
+  const [searchTypingAnim, setSearchTypingAnim] = useState(false);
+  const searchTypingTimerRef = useRef<number | null>(null);
+  const [colOrder, setColOrder] = useState<("sender" | "subject" | "date")[]>(() => {
+    try {
+      const saved = localStorage.getItem("pm_col_order");
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (
+          Array.isArray(parsed) &&
+          parsed.length === 3 &&
+          parsed.includes("sender") &&
+          parsed.includes("subject") &&
+          parsed.includes("date")
+        ) {
+          return parsed;
+        }
+      }
+    } catch {}
+    return ["sender", "subject", "date"];
+  });
+  function swapCol(idxA: number, idxB: number) {
+    setColOrder((prev) => {
+      const next = [...prev];
+      const tmp = next[idxA];
+      next[idxA] = next[idxB];
+      next[idxB] = tmp;
+      try {
+        localStorage.setItem("pm_col_order", JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }
+
+  // Fuera de oficina (Out of Office)
+  const [showVacationModal, setShowVacationModal] = useState(false);
+  const [vacationLoading, setVacationLoading] = useState(false);
+  const [vacationSaving, setVacationSaving] = useState(false);
+  const [vacationError, setVacationError] = useState<string | null>(null);
+  const [vacationForm, setVacationForm] = useState<VacationSettings>({
+    enable_auto_reply: false,
+    response_subject: "Fuera de oficina",
+    response_body: "Hola, actualmente me encuentro fuera de la oficina. Responderé tu mensaje apenas regrese.",
+    restrict_to_contacts: false,
+    start_time_ms: null,
+    end_time_ms: null,
+  });
+  async function openVacationModal() {
+    setShowVacationModal(true);
+    setVacationError(null);
+    const hasOauth = Boolean(config.oauth_access_token || config.oauth_refresh_token);
+    if (!isTauri() || !hasOauth) return;
+    setVacationLoading(true);
+    try {
+      const res = await getGmailVacation();
+      setVacationForm({
+        enable_auto_reply: res.enable_auto_reply,
+        response_subject: res.response_subject || "Fuera de oficina",
+        response_body: res.response_body || "",
+        restrict_to_contacts: res.restrict_to_contacts,
+        start_time_ms: res.start_time_ms ?? null,
+        end_time_ms: res.end_time_ms ?? null,
+      });
+    } catch (e: any) {
+      setVacationError(String(e?.message || e));
+    } finally {
+      setVacationLoading(false);
+    }
+  }
+  async function saveVacationModal() {
+    setVacationSaving(true);
+    setVacationError(null);
+    try {
+      await setGmailVacation(vacationForm);
+      notify(vacationForm.enable_auto_reply ? "🏖️ Fuera de oficina ACTIVADO en Gmail" : "✓ Fuera de oficina desactivado");
+      setShowVacationModal(false);
+    } catch (e: any) {
+      setVacationError(String(e?.message || e));
+    } finally {
+      setVacationSaving(false);
+    }
+  }
+
+  // Nueva reunión (Híbrida: Google Calendar + Meet o .ics por SMTP)
+  const [showMeetingModal, setShowMeetingModal] = useState(false);
+  const [meetingSaving, setMeetingSaving] = useState(false);
+  const [meetingForm, setMeetingForm] = useState({
+    title: "",
+    date: new Date().toISOString().slice(0, 10),
+    startTime: "10:00",
+    endTime: "11:00",
+    location: "",
+    description: "",
+    attendeesText: "",
+    createMeetLink: true,
+  });
+  function openMeetingModal(prefill?: { title?: string; attendees?: string; description?: string }) {
+    const today = new Date().toISOString().slice(0, 10);
+    setMeetingForm({
+      title: prefill?.title || "",
+      date: today,
+      startTime: "10:00",
+      endTime: "11:00",
+      location: "",
+      description: prefill?.description || "",
+      attendeesText: prefill?.attendees || "",
+      createMeetLink: Boolean(config.oauth_access_token || config.oauth_refresh_token),
+    });
+    setShowMeetingModal(true);
+  }
+  async function handleCreateMeeting() {
+    if (!meetingForm.title.trim()) return notify("Ingresá un título para la reunión");
+    const attendees = meetingForm.attendeesText
+      .split(/[;,\s]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.includes("@"));
+    const tzOffsetMin = -new Date(`${meetingForm.date}T${meetingForm.startTime}:00`).getTimezoneOffset();
+    const sign = tzOffsetMin >= 0 ? "+" : "-";
+    const absM = Math.abs(tzOffsetMin);
+    const tzStr = `${sign}${String(Math.floor(absM / 60)).padStart(2, "0")}:${String(absM % 60).padStart(2, "0")}`;
+    const startIso = `${meetingForm.date}T${meetingForm.startTime}:00${tzStr}`;
+    const endIso = `${meetingForm.date}T${meetingForm.endTime}:00${tzStr}`;
+    setMeetingSaving(true);
+    try {
+      const res = await createMeetingInvite({
+        title: meetingForm.title.trim(),
+        start_iso: startIso,
+        end_iso: endIso,
+        location: meetingForm.location.trim(),
+        description: meetingForm.description.trim(),
+        attendees,
+        create_meet_link: meetingForm.createMeetLink,
+      });
+      if (res.startsWith("google:")) {
+        const link = res.slice(7);
+        notify(link ? `📅 Reunión agendada en Google Calendar (${link})` : "📅 Reunión agendada en Google Calendar");
+        getGoogleCalendar().then(setCalendarEvents).catch(() => {});
+      } else {
+        notify("📅 Invitación .ics enviada por correo a los participantes");
+      }
+      setShowMeetingModal(false);
+    } catch (e: any) {
+      notify(`Error agendando reunión: ${e?.message || e}`);
+    } finally {
+      setMeetingSaving(false);
+    }
+  }
 
   // Modals & Drawers
   const [showSettings, setShowSettings] = useState(false);
@@ -1788,7 +1931,7 @@ export default function App() {
         const nowSec = Math.floor(Date.now() / 1000);
         for (const ev of events) {
           const diffMin = Math.round((ev.start_ts - nowSec) / 60);
-          if (diffMin >= -5 && diffMin <= 15 && !notifiedIcsRef.current.has(ev.uid) && !dismissedBeaconsRef.current.has(ev.uid)) {
+          if (diffMin >= -5 && diffMin <= 30 && !notifiedIcsRef.current.has(ev.uid) && !dismissedBeaconsRef.current.has(ev.uid)) {
             notifiedIcsRef.current.add(ev.uid);
             const whenTxt = diffMin <= 0 ? "Ahora" : `en ${diffMin} min`;
             setCalendarBeacon({ id: ev.uid, title: ev.summary, whenTxt });
@@ -1820,7 +1963,7 @@ export default function App() {
           if (!ev.start_ts || ev.start_ts <= 0) continue;
           const diffMin = Math.round((ev.start_ts - nowSec) / 60);
           const key = `oauth_${ev.id}_${ev.start_ts}`;
-          if (diffMin >= -5 && diffMin <= 15 && !notifiedIcsRef.current.has(key) && !dismissedBeaconsRef.current.has(key)) {
+          if (diffMin >= -5 && diffMin <= 30 && !notifiedIcsRef.current.has(key) && !dismissedBeaconsRef.current.has(key)) {
             notifiedIcsRef.current.add(key);
             const whenTxt = diffMin <= 0 ? "Ahora" : `en ${diffMin} min`;
             setCalendarBeacon({ id: key, title: ev.title, whenTxt });
@@ -2567,19 +2710,42 @@ export default function App() {
     const myEmails = new Set(
       [config.gmail_email, config.smtp_email].map((x) => (x || "").trim().toLowerCase()).filter(Boolean)
     );
-    const fromEmail = (mail.from_email || "").trim();
-    const others = (mail.to_email || "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter((s) => {
-        const lower = s.toLowerCase();
-        if (!lower) return false;
-        if (fromEmail && lower.includes(fromEmail.toLowerCase())) return false;
-        for (const me of myEmails) {
-          if (lower.includes(me)) return false;
+    const extractAddr = (raw: string) => {
+      const m = raw.match(/<([^>]+)>/);
+      return (m ? m[1] : raw).trim().toLowerCase();
+    };
+    const splitAddrList = (raw: string): string[] => {
+      const out: string[] = [];
+      let cur = "";
+      let inQuotes = false;
+      for (let i = 0; i < raw.length; i++) {
+        const ch = raw[i];
+        if (ch === '"') inQuotes = !inQuotes;
+        if (!inQuotes && (ch === "," || ch === ";")) {
+          if (cur.trim()) out.push(cur.trim());
+          cur = "";
+        } else {
+          cur += ch;
         }
-        return true;
-      });
+      }
+      if (cur.trim()) out.push(cur.trim());
+      return out;
+    };
+    const fromEmail = (mail.from_email || "").trim();
+    const fromAddr = extractAddr(fromEmail);
+    const seen = new Set<string>();
+    if (fromAddr) seen.add(fromAddr);
+    for (const me of myEmails) seen.add(me);
+
+    const rawCombined = [...splitAddrList(mail.to_email || ""), ...splitAddrList(mail.cc_email || "")];
+    const others: string[] = [];
+    for (const entry of rawCombined) {
+      const addr = extractAddr(entry);
+      if (!addr || !addr.includes("@") || seen.has(addr)) continue;
+      seen.add(addr);
+      others.push(entry);
+    }
+
     const subj = mail.subject.toLowerCase().startsWith("re:") ? mail.subject : `Re: ${mail.subject}`;
     const quote = `\n\n--- El ${mail.date_display}, ${mail.from_name || mail.from_email} escribió: ---\n${mail.body_text || mail.snippet || ""}`;
     openNewCompose(fromEmail, subj, quote);
@@ -3466,11 +3632,21 @@ export default function App() {
         {/* Search Bar */}
         <div ref={searchContainerRef} className="flex-1 max-w-2xl relative">
           <div className={`flex items-center bg-[var(--card)] border rounded-full px-3.5 py-2 transition ${showAdvSearch || hasActiveAdvFilters ? "border-[var(--primary)] ring-1 ring-[var(--primary)]/30" : "border-[var(--border)]"}`}>
-            <span className="text-[var(--muted-foreground)] mr-2.5 text-sm">🔍</span>
+            <span className={`text-[var(--muted-foreground)] mr-2.5 text-sm inline-block transition-transform ${searchTypingAnim ? "anim-mag-pulse text-[var(--primary)]" : ""}`}>🔍</span>
             <input
               type="text"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                const v = e.target.value;
+                setSearchQuery(v);
+                if (searchTypingTimerRef.current) window.clearTimeout(searchTypingTimerRef.current);
+                if (v.length > 0) {
+                  setSearchTypingAnim(true);
+                  searchTypingTimerRef.current = window.setTimeout(() => setSearchTypingAnim(false), 1200);
+                } else {
+                  setSearchTypingAnim(false);
+                }
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter") setShowAdvSearch(false);
               }}
@@ -3487,7 +3663,7 @@ export default function App() {
               </button>
             )}
             <label
-              className={`flex items-center gap-1 text-[11px] px-2 py-0.5 mr-1 rounded-full border cursor-pointer select-none whitespace-nowrap transition ${
+              className={`flex items-center gap-1 text-[11px] px-2 py-0.5 mr-1.5 rounded-full border cursor-pointer select-none whitespace-nowrap transition ${
                 searchInAttachments
                   ? "border-[var(--primary)] bg-[var(--primary)]/15 text-[var(--primary)] font-semibold"
                   : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -3504,14 +3680,23 @@ export default function App() {
             </label>
             <button
               onClick={() => setShowAdvSearch((v) => !v)}
-              className={`relative p-1 rounded hover:bg-[var(--secondary)] text-xs transition ${
-                showAdvSearch || hasActiveAdvFilters ? "text-[var(--primary)] bg-[var(--primary)]/10" : "text-[var(--muted-foreground)]"
+              className={`relative flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold transition shrink-0 cursor-pointer ${
+                showAdvSearch || hasActiveAdvFilters
+                  ? "bg-blue-600 text-white shadow-sm ring-2 ring-blue-400/40"
+                  : "bg-blue-600/90 hover:bg-blue-500 text-white shadow-sm"
               }`}
-              title="Opciones de búsqueda avanzada"
+              title="Desplegar opciones de búsqueda avanzada"
             >
-              ⚙️
+              <span>Filtros</span>
+              <svg
+                className={`w-3.5 h-3.5 transition-transform duration-200 ${showAdvSearch ? "rotate-180" : ""}`}
+                viewBox="0 0 20 20"
+                fill="currentColor"
+              >
+                <path fillRule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clipRule="evenodd" />
+              </svg>
               {hasActiveAdvFilters && (
-                <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--primary)]" />
+                <span className="w-2 h-2 rounded-full bg-amber-300" />
               )}
             </button>
           </div>
@@ -3725,30 +3910,43 @@ export default function App() {
             <button
               type="button"
               onClick={toggleOfflineMode}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition shadow-sm border cursor-pointer ${
+              className={`flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-semibold transition shadow-sm border cursor-pointer ${
                 offlinePrepPct !== null
-                  ? "bg-sky-500/20 border-sky-400 text-sky-400 hover:bg-red-500/20 hover:border-red-400 hover:text-red-400"
+                  ? "bg-sky-600/15 border-sky-500 text-sky-600 dark:text-sky-300"
                   : offlineMode
-                  ? "bg-gradient-to-r from-amber-500 to-orange-600 text-white border-amber-300 shadow-md ring-2 ring-amber-400/50"
+                  ? "bg-amber-500/15 border-amber-500 text-amber-700 dark:text-amber-300 ring-1 ring-amber-500/40"
                   : networkDown
-                  ? "bg-red-500/20 border-red-400 text-red-400"
+                  ? "bg-red-500/15 border-red-500 text-red-600 dark:text-red-300"
                   : "bg-[var(--card)] border-[var(--border)] hover:border-[var(--primary)] text-[var(--foreground)]"
               }`}
-              title={offlinePrepPct !== null ? "Clic para detener la preparación Offline" : undefined}
+              title={offlinePrepPct !== null ? "Clic para detener la preparación Offline" : "Cambiar entre En línea y Modo Offline"}
             >
-              <span>{offlinePrepPct !== null ? "⏳" : offlineMode ? "✈️" : networkDown ? "⚠️" : "🌐"}</span>
-              <span>
-                {offlinePrepPct !== null
-                  ? `Preparando ${offlinePrepPct}% • ✕`
-                  : offlineMode
-                  ? "MODO OFFLINE"
-                  : networkDown
-                  ? "Sin red"
-                  : "En línea"}
-              </span>
+              {offlinePrepPct !== null ? (
+                <span>⏳ Preparando {offlinePrepPct}% • ✕</span>
+              ) : (
+                <>
+                  <span className={!offlineMode && !networkDown ? "font-bold text-emerald-600 dark:text-emerald-400" : "text-[var(--muted-foreground)]"}>
+                    {networkDown ? "⚠️ Sin red" : "🌐 En línea"}
+                  </span>
+                  <span
+                    className={`relative inline-flex h-5 w-9 items-center rounded-full p-0.5 transition-colors ${
+                      offlineMode ? "bg-amber-500" : networkDown ? "bg-red-500" : "bg-emerald-600"
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform duration-200 ${
+                        offlineMode ? "translate-x-4" : "translate-x-0"
+                      }`}
+                    />
+                  </span>
+                  <span className={offlineMode ? "font-bold text-amber-600 dark:text-amber-400" : "text-[var(--muted-foreground)]"}>
+                    ✈️ Offline
+                  </span>
+                </>
+              )}
               {outboxItems.length > 0 && (
                 <span
-                  className="px-1.5 py-0.2 rounded-full bg-white/25 text-[10px] font-extrabold"
+                  className="px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[10px] font-extrabold"
                   title={`${outboxItems.length} correo(s) en Bandeja de Salida esperando reconexión`}
                 >
                   📤 {outboxItems.length}
@@ -3761,6 +3959,16 @@ export default function App() {
                 : "Modo Offline: prepara los últimos 3 meses en tu PC para trabajar sin internet. Lo que envíes saldrá al reconectar."}
             </div>
           </div>
+
+          <button
+            type="button"
+            onClick={openVacationModal}
+            className="hidden md:flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)] text-xs font-medium cursor-pointer transition"
+            title="Configurar respuesta automática / Fuera de oficina (funciona con la PC apagada)"
+          >
+            <span>🏖️</span>
+            <span className="hidden xl:inline">Fuera de oficina</span>
+          </button>
 
           <button
             onClick={() => { setSettingsTab("smtp"); setShowSettings(true); }}
@@ -4674,14 +4882,38 @@ export default function App() {
                   ›
                 </button>
               </div>
-              <div className="flex bg-[var(--background)] border border-[var(--border)] rounded-lg p-0.5">
+              <div className="flex bg-[var(--background)] border border-[var(--border)] rounded-lg p-0.5 gap-0.5">
                 {(["gmail", "outlook-right", "outlook-bottom"] as const).map((m) => (
                   <button
                     key={m}
                     onClick={() => setLayoutMode(m)}
-                    className={`px-2 py-1 rounded ${layoutMode === m ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : "text-[var(--muted-foreground)]"}`}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
+                      layoutMode === m
+                        ? "bg-[var(--primary)] text-[var(--primary-foreground)] shadow-sm"
+                        : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                    }`}
                   >
-                    {m === "gmail" ? "Lista Gmail" : m === "outlook-right" ? "Derecha" : "Abajo"}
+                    {m === "gmail" && (
+                      <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                        <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+                        <path d="M4 6h8M4 8.5h8M4 11h5" />
+                      </svg>
+                    )}
+                    {m === "outlook-right" && (
+                      <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                        <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+                        <path d="M7.5 2.5v11" />
+                        <rect x="8.5" y="4" width="4.5" height="8" rx="0.5" fill="currentColor" stroke="none" opacity="0.55" />
+                      </svg>
+                    )}
+                    {m === "outlook-bottom" && (
+                      <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                        <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+                        <path d="M1.5 8.5h13" />
+                        <rect x="3" y="9.5" width="10" height="2.8" rx="0.5" fill="currentColor" stroke="none" opacity="0.55" />
+                      </svg>
+                    )}
+                    <span>{m === "gmail" ? "Lista" : m === "outlook-right" ? "Derecha" : "Abajo"}</span>
                   </button>
                 ))}
               </div>
@@ -4848,22 +5080,68 @@ export default function App() {
                   height: layoutMode === "outlook-bottom" ? `${100 - paneSize}%` : "auto",
                 }}
               >
-                {/* Outlook-style Resizable Column Header */}
+                {/* Outlook-style Resizable & Swappable Column Header */}
                 <div className="sticky top-0 z-10 bg-[var(--sidebar)] border-b border-[var(--border)] px-3 py-1 flex items-center gap-2 text-[11px] text-[var(--muted-foreground)] select-none">
-                  <span className="w-[54px] shrink-0" />
-                  <div
-                    className="shrink-0 flex items-center justify-between pr-1 font-medium"
-                    style={{ width: senderColWidth }}
-                  >
-                    <span className="truncate">{!currentLabel && currentFolder === "sent" ? "Destinatario" : "Remitente"}</span>
-                    <span
-                      onMouseDown={startSenderColResize}
-                      title="Arrastrá para cambiar el ancho de la columna"
-                      className="w-1.5 h-4 cursor-col-resize rounded bg-[var(--border)] hover:bg-[var(--primary)]"
-                    />
-                  </div>
-                  <span className="flex-1 truncate font-medium">Asunto / Vista previa</span>
-                  <span className="shrink-0 font-medium">Fecha</span>
+                  <span className="w-[74px] shrink-0" />
+                  {colOrder.map((colKey, colIdx) => {
+                    const swapBtns = (
+                      <span className="inline-flex items-center gap-0.5 ml-1 opacity-60 hover:opacity-100">
+                        {colIdx > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => swapCol(colIdx, colIdx - 1)}
+                            title="Mover columna a la izquierda"
+                            className="px-1 rounded hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer"
+                          >
+                            ‹
+                          </button>
+                        )}
+                        {colIdx < colOrder.length - 1 && (
+                          <button
+                            type="button"
+                            onClick={() => swapCol(colIdx, colIdx + 1)}
+                            title="Mover columna a la derecha"
+                            className="px-1 rounded hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer"
+                          >
+                            ›
+                          </button>
+                        )}
+                      </span>
+                    );
+                    if (colKey === "sender") {
+                      return (
+                        <div
+                          key="sender"
+                          className="shrink-0 flex items-center justify-between pr-1 font-medium"
+                          style={{ width: senderColWidth }}
+                        >
+                          <span className="truncate flex items-center">
+                            {!currentLabel && currentFolder === "sent" ? "Destinatario" : "Remitente"}
+                            {swapBtns}
+                          </span>
+                          <span
+                            onMouseDown={startSenderColResize}
+                            title="Arrastrá para cambiar el ancho de la columna"
+                            className="w-1.5 h-4 cursor-col-resize rounded bg-[var(--border)] hover:bg-[var(--primary)]"
+                          />
+                        </div>
+                      );
+                    }
+                    if (colKey === "subject") {
+                      return (
+                        <div key="subject" className="flex-1 min-w-0 truncate font-medium flex items-center">
+                          <span className="truncate">Asunto / Vista previa</span>
+                          {swapBtns}
+                        </div>
+                      );
+                    }
+                    return (
+                      <div key="date" className="w-[122px] shrink-0 font-medium flex items-center justify-end">
+                        <span>Fecha</span>
+                        {swapBtns}
+                      </div>
+                    );
+                  })}
                 </div>
 
                 {syncing && pagedEmails.length === 0 && (
@@ -4979,25 +5257,6 @@ export default function App() {
                         }}
                       />
                     )}
-                    <span
-                      className={`shrink-0 truncate ${m.unread ? "font-bold text-[var(--foreground)]" : "font-normal text-[var(--foreground)]/80"}`}
-                      style={{ width: senderColWidth }}
-                    >
-                      {!currentLabel && currentFolder === "sent"
-                        ? `Para: ${
-                            (m.to_email || "")
-                              .split(",")
-                              .map((part) => {
-                                const trimmed = part.trim();
-                                const idx = trimmed.indexOf("<");
-                                if (idx > 0) return trimmed.slice(0, idx).replace(/["']/g, "").trim();
-                                return trimmed.replace(/[<>]/g, "");
-                              })
-                              .filter(Boolean)
-                              .join(", ") || "(Sin destinatario)"
-                          }`
-                        : m.from_name}
-                    </span>
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
@@ -5008,72 +5267,106 @@ export default function App() {
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
-                    <div className="flex-1 min-w-0">
-                      <div className="truncate">
-                        {isSuspicious(m) && <span className="px-1.5 py-0.5 rounded bg-red-600 text-white mr-1.5">⚠️ Sospechoso</span>}
-                        <span className={m.unread ? "font-bold" : ""}>{m.subject}</span>
-                        <span className="text-[var(--muted-foreground)]"> — {m.snippet}</span>
-                      </div>
-                      {m.attachments && m.attachments.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 mt-1">
-                          {m.attachments.slice(0, 3).map((a, idx) => {
-                            const lower = a.filename.toLowerCase();
-                            const badge = lower.endsWith(".pdf")
-                              ? { txt: "PDF", cls: "bg-red-600 text-white" }
-                              : /\.(xlsx?|csv)$/i.test(lower)
-                              ? { txt: "XLS", cls: "bg-emerald-600 text-white" }
-                              : /\.(docx?)$/i.test(lower)
-                              ? { txt: "DOC", cls: "bg-blue-600 text-white" }
-                              : /\.(png|jpe?g|gif|webp|bmp)$/i.test(lower)
-                              ? { txt: "IMG", cls: "bg-rose-600 text-white" }
-                              : { txt: "FILE", cls: "bg-zinc-600 text-white" };
-                            return (
-                              <button
-                                key={`${a.filename}-${idx}`}
-                                disabled={a.is_dangerous || previewLoading}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  if (!a.is_dangerous && !previewLoading) handlePreviewAttachment(m, a.filename);
-                                }}
-                                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-[11px] max-w-[170px] ${
-                                  previewLoading ? "opacity-60 cursor-wait" : ""
-                                }`}
-                                title={a.filename}
-                              >
-                                {previewLoading && previewLoadingName === a.filename ? (
-                                  <span className="w-3 h-3 rounded-full border-2 border-[var(--primary)] border-t-transparent animate-spin shrink-0" />
-                                ) : (
-                                  <span className={`px-1 rounded text-[9px] font-bold shrink-0 ${badge.cls}`}>{badge.txt}</span>
+                    {colOrder.map((colKey) => {
+                      if (colKey === "sender") {
+                        return (
+                          <span
+                            key="sender"
+                            className={`shrink-0 truncate ${m.unread ? "font-bold text-[var(--foreground)]" : "font-normal text-[var(--foreground)]/80"}`}
+                            style={{ width: senderColWidth }}
+                          >
+                            {!currentLabel && currentFolder === "sent"
+                              ? `Para: ${
+                                  (m.to_email || "")
+                                    .split(",")
+                                    .map((part) => {
+                                      const trimmed = part.trim();
+                                      const idx = trimmed.indexOf("<");
+                                      if (idx > 0) return trimmed.slice(0, idx).replace(/["']/g, "").trim();
+                                      return trimmed.replace(/[<>]/g, "");
+                                    })
+                                    .filter(Boolean)
+                                    .join(", ") || "(Sin destinatario)"
+                                }`
+                              : m.from_name}
+                          </span>
+                        );
+                      }
+                      if (colKey === "subject") {
+                        return (
+                          <div key="subject" className="flex-1 min-w-0">
+                            <div className="truncate">
+                              {isSuspicious(m) && <span className="px-1.5 py-0.5 rounded bg-red-600 text-white mr-1.5">⚠️ Sospechoso</span>}
+                              <span className={m.unread ? "font-bold" : ""}>{m.subject}</span>
+                              <span className="text-[var(--muted-foreground)]"> — {m.snippet}</span>
+                            </div>
+                            {m.attachments && m.attachments.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5 mt-1">
+                                {m.attachments.slice(0, 3).map((a, idx) => {
+                                  const lower = a.filename.toLowerCase();
+                                  const badge = lower.endsWith(".pdf")
+                                    ? { txt: "PDF", cls: "bg-red-600 text-white" }
+                                    : /\.(xlsx?|csv)$/i.test(lower)
+                                    ? { txt: "XLS", cls: "bg-emerald-600 text-white" }
+                                    : /\.(docx?)$/i.test(lower)
+                                    ? { txt: "DOC", cls: "bg-blue-600 text-white" }
+                                    : /\.(png|jpe?g|gif|webp|bmp)$/i.test(lower)
+                                    ? { txt: "IMG", cls: "bg-rose-600 text-white" }
+                                    : { txt: "FILE", cls: "bg-zinc-600 text-white" };
+                                  return (
+                                    <button
+                                      key={`${a.filename}-${idx}`}
+                                      disabled={a.is_dangerous || previewLoading}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (!a.is_dangerous && !previewLoading) handlePreviewAttachment(m, a.filename);
+                                      }}
+                                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-[11px] max-w-[170px] ${
+                                        previewLoading ? "opacity-60 cursor-wait" : ""
+                                      }`}
+                                      title={a.filename}
+                                    >
+                                      {previewLoading && previewLoadingName === a.filename ? (
+                                        <span className="w-3 h-3 rounded-full border-2 border-[var(--primary)] border-t-transparent animate-spin shrink-0" />
+                                      ) : (
+                                        <span className={`px-1 rounded text-[9px] font-bold shrink-0 ${badge.cls}`}>{badge.txt}</span>
+                                      )}
+                                      <span className="truncate">{a.filename}</span>
+                                    </button>
+                                  );
+                                })}
+                                {m.attachments.length > 3 && (
+                                  <span className="text-[11px] text-[var(--muted-foreground)] self-center">
+                                    +{m.attachments.length - 3}
+                                  </span>
                                 )}
-                                <span className="truncate">{a.filename}</span>
-                              </button>
-                            );
-                          })}
-                          {m.attachments.length > 3 && (
-                            <span className="text-[11px] text-[var(--muted-foreground)] self-center">
-                              +{m.attachments.length - 3}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      }
+                      return (
+                        <div key="date" className="w-[122px] shrink-0 flex items-center justify-end gap-1.5">
+                          {(m.has_attachments || (m.attachments && m.attachments.length > 0)) && (
+                            <span title="Tiene archivos adjuntos" className="shrink-0 text-[var(--muted-foreground)]">
+                              📎
                             </span>
                           )}
+                          <span
+                            style={
+                              isImp
+                                ? { color: activeTheme.includes("light") ? "#ea580c" : "#fb923c" }
+                                : m.unread
+                                ? { color: activeTheme.includes("light") ? "#0284c7" : "#22d3ee" }
+                                : undefined
+                            }
+                            className={`shrink-0 truncate ${m.unread || isImp ? "font-bold" : "text-[var(--muted-foreground)]"}`}
+                          >
+                            {formatLocalDateTime(m.timestamp, m.date_display)}
+                          </span>
                         </div>
-                      )}
-                    </div>
-                    {(m.has_attachments || (m.attachments && m.attachments.length > 0)) && (
-                      <span title="Tiene archivos adjuntos" className="shrink-0 text-[var(--muted-foreground)]">
-                        📎
-                      </span>
-                    )}
-                    <span
-                      style={
-                        isImp
-                          ? { color: activeTheme.includes("light") ? "#ea580c" : "#fb923c" }
-                          : m.unread
-                          ? { color: activeTheme.includes("light") ? "#0284c7" : "#22d3ee" }
-                          : undefined
-                      }
-                      className={`shrink-0 ${m.unread || isImp ? "font-bold" : "text-[var(--muted-foreground)]"}`}
-                    >
-                      {formatLocalDateTime(m.timestamp, m.date_display)}
-                    </span>
+                      );
+                    })}
                   </div>
                   </React.Fragment>
                   );
@@ -5218,6 +5511,11 @@ export default function App() {
                     {selectedMail.to_email && (
                       <div className="break-words">
                         Para: <span className="text-[var(--foreground)]">{selectedMail.to_email}</span>
+                      </div>
+                    )}
+                    {selectedMail.cc_email && (
+                      <div className="break-words">
+                        CC: <span className="text-[var(--foreground)]">{selectedMail.cc_email}</span>
                       </div>
                     )}
                   </div>
@@ -5706,14 +6004,34 @@ export default function App() {
                 </div>
               )}
               {sideApp === "contacts" && contacts.map((c) => (
-                <div key={c.email} className="p-2 rounded-lg bg-[var(--background)] border border-[var(--border)] flex justify-between items-center">
-                  <div className="truncate">
+                <div key={c.email} className="p-2 rounded-lg bg-[var(--background)] border border-[var(--border)] flex justify-between items-center gap-1.5">
+                  <div className="truncate min-w-0">
                     <div className="font-semibold truncate">{c.name}</div>
                     <div className="text-[var(--muted-foreground)] truncate">{c.email}</div>
                   </div>
-                  <button onClick={() => openNewCompose(c.email)} className="px-2 py-1 border border-[var(--border)] rounded">✉️</button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => openMeetingModal({ attendees: c.email, title: `Reunión con ${c.name || c.email}` })}
+                      className="px-2 py-1 border border-[var(--border)] hover:border-[var(--primary)] rounded cursor-pointer"
+                      title="Agendar reunión con este contacto"
+                    >
+                      📅
+                    </button>
+                    <button onClick={() => openNewCompose(c.email)} className="px-2 py-1 border border-[var(--border)] hover:border-[var(--primary)] rounded cursor-pointer" title="Enviar correo">✉️</button>
+                  </div>
                 </div>
               ))}
+              {sideApp === "calendar" && (
+                <button
+                  type="button"
+                  onClick={() => openMeetingModal()}
+                  className="w-full py-2 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold hover:opacity-90 transition cursor-pointer flex items-center justify-center gap-1.5"
+                >
+                  <span>📅</span>
+                  <span>+ Nueva reunión</span>
+                </button>
+              )}
               {sideApp === "calendar" && calendarEvents.map((ev) => (
                 <div key={ev.id} className="p-2 rounded-lg bg-[var(--background)] border border-[var(--border)]">
                   <div className="font-semibold">{ev.day} • {ev.time}</div>
@@ -5776,7 +6094,7 @@ export default function App() {
             className={`w-9 h-9 rounded-full flex items-center justify-center transition ${
               showCalculator ? "bg-sky-500/20 ring-1 ring-sky-400" : "hover:bg-[var(--secondary)]"
             }`}
-            title="Calculadora 3D Casio fx-90s"
+            title="Calculadora"
           >
             <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none">
               <rect x="4" y="2" width="16" height="20" rx="3" fill="#232830" stroke="#64748b" strokeWidth="1.5" />
@@ -6952,7 +7270,39 @@ export default function App() {
           <button onClick={() => { handleReplyAll(ctxMenu.mail); setCtxMenu(null); setCtxLabelOpen(false); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">↩️👥 Responder a todos</button>
           <button onClick={() => { handleForward(ctxMenu.mail); setCtxMenu(null); setCtxLabelOpen(false); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">↪️ Reenviar</button>
           <button onClick={() => { handleForwardAsAttachment(ctxMenu.mail); setCtxMenu(null); setCtxLabelOpen(false); }} className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]">📎 Reenviar como adjunto</button>
+          <button
+            onClick={() => {
+              const target = ctxMenu.mail;
+              const nextUnread = !target.unread;
+              const folder = currentLabel || currentFolder;
+              setEmails((prev) => prev.map((x) => (x.uid === target.uid ? { ...x, unread: nextUnread } : x)));
+              if (isTauri()) {
+                setUnread(folder, target.uid, nextUnread)
+                  .then(() => getUnreadCounts().then(setUnreadCounts).catch(() => {}))
+                  .catch((e: any) => notify(`Error actualizando estado: ${e}`));
+              }
+              setCtxMenu(null);
+              setCtxLabelOpen(false);
+            }}
+            className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)]"
+          >
+            {ctxMenu.mail.unread ? "📖 Marcar como leído" : "📩 Marcar como no leído"}
+          </button>
           <button onClick={() => { createNoteFromMail(ctxMenu.mail); setCtxMenu(null); setCtxLabelOpen(false); }} className="w-full text-left px-3 py-2 hover:bg-amber-500/15 text-amber-500 font-semibold">📝 Crear Sticky Note...</button>
+          <button
+            onClick={() => {
+              openMeetingModal({
+                title: ctxMenu.mail.subject,
+                attendees: ctxMenu.mail.from_email,
+                description: `Sobre correo de ${ctxMenu.mail.from_name || ctxMenu.mail.from_email}`,
+              });
+              setCtxMenu(null);
+              setCtxLabelOpen(false);
+            }}
+            className="w-full text-left px-3 py-2 hover:bg-sky-500/15 text-sky-400 font-semibold"
+          >
+            📅 Agendar reunión...
+          </button>
           <div className="relative">
             <button
               type="button"
@@ -7014,6 +7364,246 @@ export default function App() {
           >
             ⚙️ Crear regla similar...
           </button>
+        </div>
+      )}
+
+      {/* MODAL FUERA DE OFICINA */}
+      {showVacationModal && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4" onClick={() => setShowVacationModal(false)}>
+          <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 w-full max-w-md space-y-3 text-xs shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between border-b border-[var(--border)] pb-2">
+              <h3 className="text-sm font-bold flex items-center gap-1.5"><span>🏖️</span> Fuera de oficina (sin PC prendida)</h3>
+              <button onClick={() => setShowVacationModal(false)} className="px-2 py-0.5 rounded hover:bg-[var(--secondary)]">✕</button>
+            </div>
+            {!(config.oauth_access_token || config.oauth_refresh_token) ? (
+              <div className="space-y-3 py-2">
+                <p className="text-[var(--muted-foreground)] leading-relaxed">
+                  Tu cuenta no tiene sesión Google OAuth2 vinculada. Para que la respuesta automática funcione las 24 hs con la PC apagada, activala directo en Gmail Web (bajá hasta el final → <strong>Respuesta automática</strong>):
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = "https://mail.google.com/mail/u/0/#settings/general";
+                    if (isTauri()) openExternalUrl(url).catch(() => window.open(url, "_blank"));
+                    else window.open(url, "_blank");
+                  }}
+                  className="w-full py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold cursor-pointer"
+                >
+                  🌐 Abrir Respuesta automática en Gmail Web
+                </button>
+              </div>
+            ) : vacationLoading ? (
+              <div className="py-8 text-center text-[var(--muted-foreground)]">Consultando configuración en Gmail...</div>
+            ) : (
+              <div className="space-y-3">
+                {vacationError && (
+                  <div className="p-2.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 space-y-2">
+                    <div>{vacationError.includes("403") || vacationError.includes("insufficient") ? "Necesitás autorizar el permiso de ajustes en Google (1 sola vez):" : vacationError}</div>
+                    {(vacationError.includes("403") || vacationError.includes("insufficient") || vacationError.includes("401")) && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const updated = await googleOauthLogin();
+                            setConfig(updated);
+                            openVacationModal();
+                          } catch (err: any) {
+                            notify(`Error OAuth2: ${err}`);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded bg-amber-500 text-black font-bold cursor-pointer"
+                      >
+                        🔑 Autorizar en Google (1 vez)
+                      </button>
+                    )}
+                  </div>
+                )}
+                <label className="flex items-center justify-between p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)] cursor-pointer">
+                  <span className="font-semibold">Activar respuesta automática</span>
+                  <input
+                    type="checkbox"
+                    checked={vacationForm.enable_auto_reply}
+                    onChange={(e) => setVacationForm({ ...vacationForm, enable_auto_reply: e.target.checked })}
+                    className="w-4 h-4 accent-[var(--primary)]"
+                  />
+                </label>
+                <div>
+                  <label className="block text-[var(--muted-foreground)] mb-1">Asunto de la respuesta:</label>
+                  <input
+                    value={vacationForm.response_subject}
+                    onChange={(e) => setVacationForm({ ...vacationForm, response_subject: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)]"
+                    placeholder="Ej: Fuera de oficina"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[var(--muted-foreground)] mb-1">Mensaje automático:</label>
+                  <textarea
+                    rows={4}
+                    value={vacationForm.response_body}
+                    onChange={(e) => setVacationForm({ ...vacationForm, response_body: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)]"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[var(--muted-foreground)] mb-1">Desde (opcional):</label>
+                    <input
+                      type="date"
+                      value={vacationForm.start_time_ms ? new Date(vacationForm.start_time_ms).toISOString().slice(0, 10) : ""}
+                      onChange={(e) =>
+                        setVacationForm({
+                          ...vacationForm,
+                          start_time_ms: e.target.value ? new Date(`${e.target.value}T00:00:00`).getTime() : null,
+                        })
+                      }
+                      className="w-full px-2 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[var(--muted-foreground)] mb-1">Hasta (opcional):</label>
+                    <input
+                      type="date"
+                      value={vacationForm.end_time_ms ? new Date(vacationForm.end_time_ms).toISOString().slice(0, 10) : ""}
+                      onChange={(e) =>
+                        setVacationForm({
+                          ...vacationForm,
+                          end_time_ms: e.target.value ? new Date(`${e.target.value}T23:59:59`).getTime() : null,
+                        })
+                      }
+                      className="w-full px-2 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)]"
+                    />
+                  </div>
+                </div>
+                <label className="flex items-center gap-2 text-[var(--muted-foreground)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={vacationForm.restrict_to_contacts}
+                    onChange={(e) => setVacationForm({ ...vacationForm, restrict_to_contacts: e.target.checked })}
+                    className="accent-[var(--primary)]"
+                  />
+                  <span>Responder solo a mis contactos</span>
+                </label>
+                <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
+                  <button type="button" onClick={() => setShowVacationModal(false)} className="px-3 py-1.5 rounded-lg border border-[var(--border)]">Cancelar</button>
+                  <button
+                    type="button"
+                    disabled={vacationSaving}
+                    onClick={saveVacationModal}
+                    className="px-4 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {vacationSaving ? "Guardando..." : "Guardar en Gmail"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL NUEVA REUNIÓN (HÍBRIDO GOOGLE CALENDAR / ICS) */}
+      {showMeetingModal && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4" onClick={() => setShowMeetingModal(false)}>
+          <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 w-full max-w-md space-y-3 text-xs shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between border-b border-[var(--border)] pb-2">
+              <h3 className="text-sm font-bold flex items-center gap-1.5"><span>📅</span> Nueva reunión</h3>
+              <button onClick={() => setShowMeetingModal(false)} className="px-2 py-0.5 rounded hover:bg-[var(--secondary)]">✕</button>
+            </div>
+            <div className="space-y-2.5">
+              <div>
+                <label className="block text-[var(--muted-foreground)] mb-1">Título de la reunión:</label>
+                <input
+                  value={meetingForm.title}
+                  onChange={(e) => setMeetingForm({ ...meetingForm, title: e.target.value })}
+                  placeholder="Ej: Revisión comercial"
+                  className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)]"
+                />
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-[var(--muted-foreground)] mb-1">Fecha:</label>
+                  <input
+                    type="date"
+                    value={meetingForm.date}
+                    onChange={(e) => setMeetingForm({ ...meetingForm, date: e.target.value })}
+                    className="w-full px-2 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[var(--muted-foreground)] mb-1">Inicio:</label>
+                  <input
+                    type="time"
+                    value={meetingForm.startTime}
+                    onChange={(e) => setMeetingForm({ ...meetingForm, startTime: e.target.value })}
+                    className="w-full px-2 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[var(--muted-foreground)] mb-1">Fin:</label>
+                  <input
+                    type="time"
+                    value={meetingForm.endTime}
+                    onChange={(e) => setMeetingForm({ ...meetingForm, endTime: e.target.value })}
+                    className="w-full px-2 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)]"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[var(--muted-foreground)] mb-1">Invitados (correos separados por coma):</label>
+                <input
+                  value={meetingForm.attendeesText}
+                  onChange={(e) => setMeetingForm({ ...meetingForm, attendeesText: e.target.value })}
+                  placeholder="juan@putruele.com.ar, maria@..."
+                  className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)]"
+                />
+              </div>
+              <div>
+                <label className="block text-[var(--muted-foreground)] mb-1">Lugar o link (opcional):</label>
+                <input
+                  value={meetingForm.location}
+                  onChange={(e) => setMeetingForm({ ...meetingForm, location: e.target.value })}
+                  placeholder="Ej: Sala de reuniones / Oficina"
+                  className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)]"
+                />
+              </div>
+              {(config.oauth_access_token || config.oauth_refresh_token) && (
+                <label className="flex items-center gap-2 p-2 rounded-lg bg-[var(--background)] border border-[var(--border)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={meetingForm.createMeetLink}
+                    onChange={(e) => setMeetingForm({ ...meetingForm, createMeetLink: e.target.checked })}
+                    className="accent-[var(--primary)]"
+                  />
+                  <span>🎥 Generar link automático de Google Meet</span>
+                </label>
+              )}
+              <div>
+                <label className="block text-[var(--muted-foreground)] mb-1">Notas (opcional):</label>
+                <textarea
+                  rows={2}
+                  value={meetingForm.description}
+                  onChange={(e) => setMeetingForm({ ...meetingForm, description: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)]"
+                />
+              </div>
+              <div className="text-[11px] text-[var(--muted-foreground)]">
+                {(config.oauth_access_token || config.oauth_refresh_token)
+                  ? "Se agendará en tu Google Calendar y Google enviará la invitación oficial."
+                  : "Se enviará una invitación estándar (.ics) por correo Allytech."}
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
+                <button type="button" onClick={() => setShowMeetingModal(false)} className="px-3 py-1.5 rounded-lg border border-[var(--border)]">Cancelar</button>
+                <button
+                  type="button"
+                  disabled={meetingSaving}
+                  onClick={handleCreateMeeting}
+                  className="px-4 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {meetingSaving ? "Agendando..." : "Enviar invitación"}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
