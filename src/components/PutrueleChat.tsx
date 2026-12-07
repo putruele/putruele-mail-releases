@@ -200,7 +200,12 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
   const [pendingFile, setPendingFile] = useState<{ file: File; previewUrl?: string } | null>(null);
   const [zoomImgUrl, setZoomImgUrl] = useState<string | null>(null);
   const [newChannelName, setNewChannelName] = useState("");
+  const [newChannelPrivate, setNewChannelPrivate] = useState(false);
+  const [newChannelMembers, setNewChannelMembers] = useState<string[]>([]);
   const [showNewChannel, setShowNewChannel] = useState(false);
+  const [showGroupMembers, setShowGroupMembers] = useState(false);
+  const [editingMembers, setEditingMembers] = useState<string[]>([]);
+  const [savingMembers, setSavingMembers] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   async function compressImageIfNeeded(file: File): Promise<File> {
@@ -666,18 +671,43 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
     const clean = newChannelName.trim();
     if (!clean) return;
     const id = clean.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || `canal-${Date.now()}`;
+    const participants = newChannelPrivate
+      ? Array.from(new Set([myEmail, ...newChannelMembers.map((e) => e.toLowerCase())]))
+      : [];
     try {
       await supaFetch("chat_channels?on_conflict=id", {
         method: "POST",
         headers: { Prefer: "resolution=merge-duplicates" },
-        body: JSON.stringify({ id, name: clean, is_dm: false, participants: [] }),
+        body: JSON.stringify({ id, name: clean, is_dm: false, participants }),
       });
-      setChannels((prev) => (prev.some((c) => c.id === id) ? prev : [...prev, { id, name: clean, is_dm: false, participants: [] }]));
+      setChannels((prev) => (prev.some((c) => c.id === id) ? prev : [...prev, { id, name: clean, is_dm: false, participants }]));
       setActiveChannelId(id);
       setNewChannelName("");
+      setNewChannelPrivate(false);
+      setNewChannelMembers([]);
       setShowNewChannel(false);
     } catch (e: any) {
       onNotify(`Error creando canal: ${e?.message || e}`);
+    }
+  }
+
+  async function handleSaveGroupMembers(channelId: string, nextMembers: string[], isPrivate: boolean) {
+    setSavingMembers(true);
+    const participants = isPrivate
+      ? Array.from(new Set([myEmail, ...nextMembers.map((e) => e.toLowerCase())]))
+      : [];
+    try {
+      await supaFetch(`chat_channels?id=eq.${encodeURIComponent(channelId)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ participants }),
+      });
+      setChannels((prev) => prev.map((c) => (c.id === channelId ? { ...c, participants } : c)));
+      setShowGroupMembers(false);
+      onNotify(isPrivate ? `✓ Integrantes actualizados (${participants.length})` : "✓ Grupo cambiado a público");
+    } catch (e: any) {
+      onNotify(`Error actualizando integrantes: ${e?.message || e}`);
+    } finally {
+      setSavingMembers(false);
     }
   }
 
@@ -705,9 +735,16 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
   const groupChannels = useMemo(
     () =>
       channels
-        .filter((c) => !c.is_dm && (!search.trim() || c.name.toLowerCase().includes(search.toLowerCase())))
+        .filter(
+          (c) =>
+            !c.is_dm &&
+            (!c.participants ||
+              c.participants.length === 0 ||
+              c.participants.map((p) => p.toLowerCase()).includes(myEmail)) &&
+            (!search.trim() || c.name.toLowerCase().includes(search.toLowerCase()))
+        )
         .sort((a, b) => (a.id === "general" ? -1 : b.id === "general" ? 1 : a.name.localeCompare(b.name))),
-    [channels, search]
+    [channels, myEmail, search]
   );
 
   const otherUsers = useMemo(
@@ -823,21 +860,65 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
         )}
 
         {showNewChannel && (
-          <div className="p-2.5 bg-[#182229] border-b border-[#222e35] flex gap-1.5">
-            <input
-              value={newChannelName}
-              onChange={(e) => setNewChannelName(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && handleCreateChannel()}
-              placeholder="Ej: Depósito, Hortalizas..."
-              className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#2a3942] text-xs text-[#e9edef] focus:outline-none"
-            />
-            <button
-              type="button"
-              onClick={handleCreateChannel}
-              className="px-3 py-1.5 rounded-lg bg-[#00a884] text-[#111b21] text-xs font-bold cursor-pointer"
-            >
-              Crear
-            </button>
+          <div className="p-2.5 bg-[#182229] border-b border-[#222e35] space-y-2">
+            <div className="flex gap-1.5">
+              <input
+                value={newChannelName}
+                onChange={(e) => setNewChannelName(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && handleCreateChannel()}
+                placeholder="Ej: Depósito, Hortalizas..."
+                className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#2a3942] text-xs text-[#e9edef] focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleCreateChannel}
+                className="px-3 py-1.5 rounded-lg bg-[#00a884] text-[#111b21] text-xs font-bold cursor-pointer"
+              >
+                Crear
+              </button>
+            </div>
+            <label className="flex items-center gap-2 text-[11px] text-[#e9edef] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={newChannelPrivate}
+                onChange={(e) => setNewChannelPrivate(e.target.checked)}
+                className="accent-[#00a884]"
+              />
+              <span>🔒 Grupo privado (solo integrantes elegidos)</span>
+            </label>
+            {newChannelPrivate && (
+              <div className="max-h-36 overflow-y-auto rounded-lg bg-[#111b21] border border-[#222e35] p-1.5 space-y-1">
+                {users.filter((u) => u.email.toLowerCase() !== myEmail).length === 0 ? (
+                  <div className="text-[10px] text-[#8696a0] px-1 py-0.5">No hay otros usuarios conectados aún.</div>
+                ) : (
+                  users
+                    .filter((u) => u.email.toLowerCase() !== myEmail)
+                    .map((u) => {
+                      const mailLower = u.email.toLowerCase();
+                      const checked = newChannelMembers.includes(mailLower);
+                      return (
+                        <label
+                          key={u.email}
+                          className="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-[#202c33] text-[11px] text-[#e9edef] cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              setNewChannelMembers((prev) =>
+                                e.target.checked ? [...prev, mailLower] : prev.filter((x) => x !== mailLower)
+                              );
+                            }}
+                            className="accent-[#00a884]"
+                          />
+                          <span className="truncate">{u.name || u.email}</span>
+                          <span className="text-[10px] text-[#8696a0] truncate ml-auto">{u.email}</span>
+                        </label>
+                      );
+                    })
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -865,17 +946,21 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
             const last = lastMsgByChannel[ch.id];
             const unread = unreadByChannel[ch.id] || 0;
             const active = activeChannelId === ch.id;
+            const isPriv = (ch.participants?.length || 0) > 0;
             return (
               <button
                 key={ch.id}
                 type="button"
-                onClick={() => setActiveChannelId(ch.id)}
+                onClick={() => {
+                  setActiveChannelId(ch.id);
+                  setShowGroupMembers(false);
+                }}
                 className={`w-full text-left px-3 py-2.5 flex items-center gap-3 transition cursor-pointer ${
                   active ? "bg-[#2a3942]" : "hover:bg-[#202c33]"
                 }`}
               >
                 <div className="w-10 h-10 rounded-full bg-[#00a884]/20 text-[#00a884] flex items-center justify-center font-bold text-sm shrink-0">
-                  #
+                  {isPriv ? "🔒" : "#"}
                 </div>
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between gap-1">
@@ -962,24 +1047,113 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
 
       {/* RIGHT PANE: WHATSAPP-STYLE CONVERSATION */}
       <section className="flex-1 flex flex-col min-w-0 bg-[#0b141a]">
-        <div className="px-4 py-3 bg-[#202c33] border-b border-[#222e35] flex items-center justify-between">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-full bg-[#00a884]/25 text-[#00a884] flex items-center justify-center font-bold text-sm shrink-0">
-              {activeChannelId.startsWith("dm:") ? activeTitle.charAt(0).toUpperCase() : "#"}
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-semibold text-[#e9edef] truncate">{activeTitle}</div>
-              <div className="text-[11px] text-[#8696a0]">
-                {activeChannelId.startsWith("dm:")
-                  ? activePeerOnline
-                    ? "🟢 En línea"
-                    : "Última conexión reciente"
-                  : "Canal de texto interno • Solo mensajes"}
+        {(() => {
+          const activeCh = channels.find((c) => c.id === activeChannelId);
+          const isGroup = !activeChannelId.startsWith("dm:");
+          const isPrivGroup = isGroup && (activeCh?.participants?.length || 0) > 0;
+          const canManageMembers = isGroup && activeChannelId !== "general" && Boolean(activeCh);
+          return (
+            <div className="relative">
+              <div className="px-4 py-3 bg-[#202c33] border-b border-[#222e35] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-full bg-[#00a884]/25 text-[#00a884] flex items-center justify-center font-bold text-sm shrink-0">
+                    {activeChannelId.startsWith("dm:") ? activeTitle.charAt(0).toUpperCase() : isPrivGroup ? "🔒" : "#"}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-[#e9edef] truncate">{activeTitle}</div>
+                    <div className="text-[11px] text-[#8696a0]">
+                      {activeChannelId.startsWith("dm:")
+                        ? activePeerOnline
+                          ? "🟢 En línea"
+                          : "Última conexión reciente"
+                        : isPrivGroup
+                        ? `🔒 Grupo privado • ${activeCh?.participants?.length || 0} integrantes`
+                        : "Canal público interno"}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {canManageMembers && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingMembers((activeCh?.participants || []).map((p) => p.toLowerCase()));
+                        setShowGroupMembers((v) => !v);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-[#2a3942] hover:bg-[#374248] text-[11px] text-[#e9edef] font-medium cursor-pointer transition"
+                      title="Agregar o quitar integrantes del grupo"
+                    >
+                      👥 Integrantes
+                    </button>
+                  )}
+                </div>
               </div>
+              {showGroupMembers && canManageMembers && activeCh && (
+                <div className="absolute right-4 top-14 z-30 w-72 bg-[#202c33] border border-[#2a3942] rounded-xl shadow-2xl p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-[#e9edef]">👥 Integrantes de {activeCh.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowGroupMembers(false)}
+                      className="text-xs text-[#8696a0] hover:text-[#e9edef] cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <div className="max-h-48 overflow-y-auto rounded-lg bg-[#111b21] border border-[#222e35] p-1.5 space-y-1">
+                    {users
+                      .filter((u) => u.email.toLowerCase() !== myEmail)
+                      .map((u) => {
+                        const mailLower = u.email.toLowerCase();
+                        const checked = editingMembers.includes(mailLower);
+                        return (
+                          <label
+                            key={u.email}
+                            className="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-[#202c33] text-[11px] text-[#e9edef] cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                setEditingMembers((prev) =>
+                                  e.target.checked ? [...prev, mailLower] : prev.filter((x) => x !== mailLower)
+                                );
+                              }}
+                              className="accent-[#00a884]"
+                            />
+                            <span className="truncate">{u.name || u.email}</span>
+                            <span className="text-[10px] text-[#8696a0] truncate ml-auto">{u.email}</span>
+                          </label>
+                        );
+                      })}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    {isPrivGroup ? (
+                      <button
+                        type="button"
+                        disabled={savingMembers}
+                        onClick={() => handleSaveGroupMembers(activeCh.id, [], false)}
+                        className="px-2 py-1 rounded bg-[#2a3942] hover:bg-[#374248] text-[10px] text-[#e9edef] cursor-pointer disabled:opacity-50"
+                      >
+                        🌐 Hacer público
+                      </button>
+                    ) : (
+                      <span className="text-[10px] text-[#8696a0]">Se guardará como privado</span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={savingMembers}
+                      onClick={() => handleSaveGroupMembers(activeCh.id, editingMembers, true)}
+                      className="px-3 py-1 rounded bg-[#00a884] text-[#111b21] text-[11px] font-bold cursor-pointer disabled:opacity-50 ml-auto"
+                    >
+                      {savingMembers ? "Guardando..." : "Guardar"}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
-          </div>
-          <span className="text-[11px] text-[#8696a0]">Solo texto (sin adjuntos)</span>
-        </div>
+          );
+        })()}
 
         {/* MESSAGES */}
         <div

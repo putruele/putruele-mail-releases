@@ -98,7 +98,7 @@ import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.40";
+const APP_VERSION = "0.1.41";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -3746,16 +3746,32 @@ export default function App() {
               </div>
             </div>
             {initialSyncState ? (
-              <div className="w-60 h-1.5 rounded-full bg-[var(--border)] overflow-hidden relative">
-                <div
-                  className="h-full rounded-full bg-gradient-to-r from-blue-500 via-purple-500 to-emerald-400 transition-all duration-500 relative overflow-hidden"
-                  style={{ width: `${Math.max(8, initialSyncState.pct)}%` }}
-                >
+              <div className="flex flex-col items-center gap-3">
+                <div className="w-60 h-1.5 rounded-full bg-[var(--border)] overflow-hidden relative">
                   <div
-                    className="absolute inset-0 w-1/2 bg-gradient-to-r from-transparent via-white/40 to-transparent"
-                    style={{ animation: "syncShimmer 1.3s ease-in-out infinite" }}
-                  />
+                    className="h-full rounded-full bg-gradient-to-r from-blue-500 via-purple-500 to-emerald-400 transition-all duration-500 relative overflow-hidden"
+                    style={{ width: `${Math.max(8, initialSyncState.pct)}%` }}
+                  >
+                    <div
+                      className="absolute inset-0 w-1/2 bg-gradient-to-r from-transparent via-white/40 to-transparent"
+                      style={{ animation: "syncShimmer 1.3s ease-in-out infinite" }}
+                    />
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    syncSeqRef.current++;
+                    setInitialSyncState(null);
+                    setSyncing(false);
+                    setSettingsTab("sync");
+                    setShowSettings(true);
+                  }}
+                  className="px-3 py-1 rounded-full bg-[var(--card)]/80 border border-[var(--border)] hover:border-[var(--primary)] text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer transition"
+                  title="Si elegiste 1 año o más en una cuenta muy grande, podés bajar el período a 3 meses"
+                >
+                  ⚙️ ¿Tarda mucho? Cambiar período
+                </button>
               </div>
             ) : (
               <div
@@ -5089,6 +5105,26 @@ export default function App() {
               ) : (
                 selectedMail && (
                   <>
+                    <button
+                      onClick={() => {
+                        const folder = currentLabel || currentFolder;
+                        setEmails((prev) => prev.map((x) => (x.uid === selectedMail.uid ? { ...x, unread: true } : x)));
+                        if (isTauri()) {
+                          setUnread(folder, selectedMail.uid, true)
+                            .then(() => getUnreadCounts().then(setUnreadCounts).catch(() => {}))
+                            .catch((e: any) => notify(`Error actualizando estado: ${e}`));
+                        }
+                        if (layoutMode === "gmail") {
+                          setReadingFull(false);
+                          setSelectedUid(null);
+                        }
+                        notify("📩 Marcado como no leído");
+                      }}
+                      className="px-2 py-1 rounded hover:bg-[var(--secondary)]"
+                      title="Marcar como no leído"
+                    >
+                      📩 No leído
+                    </button>
                     <button onClick={() => openNewCompose(selectedMail.from_email, "Re: " + selectedMail.subject)} className="px-2 py-1 rounded hover:bg-[var(--secondary)]" title="Responder">↩️ Responder</button>
                     <button onClick={() => handleReplyAll(selectedMail)} className="px-2 py-1 rounded hover:bg-[var(--secondary)]" title="Responder a todos">↩️👥 A todos</button>
                     <button onClick={() => handleForward(selectedMail)} className="px-2 py-1 rounded hover:bg-[var(--secondary)]" title="Reenviar">↪️ Reenviar</button>
@@ -5821,6 +5857,26 @@ export default function App() {
                   <div className="flex items-start justify-between gap-2 flex-wrap">
                     <h1 className="text-base font-semibold">{selectedMail.subject}</h1>
                     <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                      <button
+                        onClick={() => {
+                          const folder = currentLabel || currentFolder;
+                          setEmails((prev) => prev.map((x) => (x.uid === selectedMail.uid ? { ...x, unread: true } : x)));
+                          if (isTauri()) {
+                            setUnread(folder, selectedMail.uid, true)
+                              .then(() => getUnreadCounts().then(setUnreadCounts).catch(() => {}))
+                              .catch((e: any) => notify(`Error actualizando estado: ${e}`));
+                          }
+                          if (layoutMode === "gmail") {
+                            setReadingFull(false);
+                            setSelectedUid(null);
+                          }
+                          notify("📩 Marcado como no leído");
+                        }}
+                        className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] hover:bg-[var(--secondary)] text-xs transition"
+                        title="Marcar como no leído"
+                      >
+                        📩 No leído
+                      </button>
                       <button
                         onClick={() => openNewCompose(selectedMail.from_email, "Re: " + selectedMail.subject)}
                         className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] hover:bg-[var(--secondary)] text-xs transition"
@@ -7404,6 +7460,9 @@ export default function App() {
                       <option value={1095}>Últimos 3 años</option>
                       <option value={0}>Todo el historial (Sin límite)</option>
                     </select>
+                    <p className="text-[10px] text-[var(--muted-foreground)] mt-1">
+                      💡 Recomendado <strong>90 días</strong> en cuentas grandes (los anteriores se buscan con <strong>🌐 Mails viejos</strong>).
+                    </p>
                   </div>
                   <div>
                     <label className="block text-[var(--muted-foreground)] mb-1">Correos por carpeta</label>

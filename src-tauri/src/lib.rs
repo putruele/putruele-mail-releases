@@ -501,84 +501,116 @@ fn delete_gmail_label(name: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn move_email_to_label(source_folder: String, uid: u32, target_label: String) -> Result<(), String> {
-    let _guard = AttachmentPriorityGuard::acquire();
-    let cfg = db::load_config()?;
-    let src = if source_folder == "inbox" { "INBOX" } else { source_folder.as_str() };
-    imap_client::move_email_to_label(&cfg, src, uid, &target_label)?;
-    let _ = db::delete_emails_from_cache(&source_folder, &[uid]);
-    Ok(())
+async fn move_email_to_label(source_folder: String, uid: u32, target_label: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let _guard = AttachmentPriorityGuard::acquire();
+        let cfg = db::load_config()?;
+        let src = if source_folder == "inbox" { "INBOX" } else { source_folder.as_str() };
+        imap_client::move_email_to_label(&cfg, src, uid, &target_label)?;
+        let _ = db::delete_emails_from_cache(&source_folder, &[uid]);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn archive_email(source_folder: String, uid: u32) -> Result<(), String> {
-    let _guard = AttachmentPriorityGuard::acquire();
-    let cfg = db::load_config()?;
-    let src = if source_folder == "inbox" { "INBOX" } else { source_folder.as_str() };
-    imap_client::archive_email(&cfg, src, uid)?;
-    let _ = db::delete_emails_from_cache(&source_folder, &[uid]);
-    Ok(())
+async fn archive_email(source_folder: String, uid: u32) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let _guard = AttachmentPriorityGuard::acquire();
+        let cfg = db::load_config()?;
+        let src = if source_folder == "inbox" { "INBOX" } else { source_folder.as_str() };
+        imap_client::archive_email(&cfg, src, uid)?;
+        let _ = db::delete_emails_from_cache(&source_folder, &[uid]);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn archive_emails_batch(source_folder: String, uids: Vec<u32>) -> Result<(), String> {
-    let _guard = AttachmentPriorityGuard::acquire();
-    let cfg = db::load_config()?;
-    let src = if source_folder == "inbox" { "INBOX" } else { source_folder.as_str() };
-    imap_client::archive_emails_batch(&cfg, src, &uids)?;
-    let _ = db::delete_emails_from_cache(&source_folder, &uids);
-    Ok(())
+async fn archive_emails_batch(source_folder: String, uids: Vec<u32>) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let _guard = AttachmentPriorityGuard::acquire();
+        let cfg = db::load_config()?;
+        let src = if source_folder == "inbox" { "INBOX" } else { source_folder.as_str() };
+        imap_client::archive_emails_batch(&cfg, src, &uids)?;
+        let _ = db::delete_emails_from_cache(&source_folder, &uids);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn delete_email(source_folder: String, uid: u32) -> Result<(), String> {
-    let _guard = AttachmentPriorityGuard::acquire();
-    let cfg = db::load_config()?;
-    let src = if source_folder == "inbox" { "INBOX" } else { source_folder.as_str() };
-    imap_client::delete_email(&cfg, src, uid)?;
-    let _ = db::delete_emails_from_cache(&source_folder, &[uid]);
-    Ok(())
+async fn delete_email(source_folder: String, uid: u32) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let _guard = AttachmentPriorityGuard::acquire();
+        let cfg = db::load_config()?;
+        let src = if source_folder == "inbox" { "INBOX" } else { source_folder.as_str() };
+        imap_client::delete_email(&cfg, src, uid)?;
+        let _ = db::delete_emails_from_cache(&source_folder, &[uid]);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn delete_emails_batch(source_folder: String, uids: Vec<u32>) -> Result<(), String> {
-    let _guard = AttachmentPriorityGuard::acquire();
-    let cfg = db::load_config()?;
-    let src = if source_folder == "inbox" { "INBOX" } else { source_folder.as_str() };
-    imap_client::delete_emails_batch(&cfg, src, &uids)?;
-    let _ = db::delete_emails_from_cache(&source_folder, &uids);
-    Ok(())
+async fn delete_emails_batch(source_folder: String, uids: Vec<u32>) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let _guard = AttachmentPriorityGuard::acquire();
+        let cfg = db::load_config()?;
+        let src = if source_folder == "inbox" { "INBOX" } else { source_folder.as_str() };
+        imap_client::delete_emails_batch(&cfg, src, &uids)?;
+        let _ = db::delete_emails_from_cache(&source_folder, &uids);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn set_unread(folder: String, uid: u32, unread: bool) -> Result<(), String> {
-    let _guard = AttachmentPriorityGuard::acquire();
-    let cfg = db::load_config()?;
-    let src = if folder == "inbox" { "INBOX" } else { folder.as_str() };
-    imap_client::set_unread(&cfg, src, uid, unread)?;
-    let _ = db::update_email_flags_in_cache(&folder, &[(uid, Some(unread), None)]);
-    Ok(())
+async fn set_unread(folder: String, uid: u32, unread: bool) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let _guard = AttachmentPriorityGuard::acquire();
+        let cfg = db::load_config()?;
+        let src = if folder == "inbox" { "INBOX" } else { folder.as_str() };
+        imap_client::set_unread(&cfg, src, uid, unread)?;
+        let _ = db::update_email_flags_in_cache(&folder, &[(uid, Some(unread), None)]);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn set_unread_batch(folder: String, uids: Vec<u32>, unread: bool) -> Result<(), String> {
-    let _guard = AttachmentPriorityGuard::acquire();
-    let cfg = db::load_config()?;
-    let src = if folder == "inbox" { "INBOX" } else { folder.as_str() };
-    imap_client::set_unread_batch(&cfg, src, &uids, unread)?;
-    let updates: Vec<(u32, Option<bool>, Option<bool>)> =
-        uids.iter().map(|&u| (u, Some(unread), None)).collect();
-    let _ = db::update_email_flags_in_cache(&folder, &updates);
-    Ok(())
+async fn set_unread_batch(folder: String, uids: Vec<u32>, unread: bool) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let _guard = AttachmentPriorityGuard::acquire();
+        let cfg = db::load_config()?;
+        let src = if folder == "inbox" { "INBOX" } else { folder.as_str() };
+        imap_client::set_unread_batch(&cfg, src, &uids, unread)?;
+        let updates: Vec<(u32, Option<bool>, Option<bool>)> =
+            uids.iter().map(|&u| (u, Some(unread), None)).collect();
+        let _ = db::update_email_flags_in_cache(&folder, &updates);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn set_starred(folder: String, uid: u32, starred: bool) -> Result<(), String> {
-    let cfg = db::load_config()?;
-    let src = if folder == "inbox" { "INBOX" } else { folder.as_str() };
-    imap_client::set_starred(&cfg, src, uid, starred)?;
-    let _ = db::update_email_flags_in_cache(&folder, &[(uid, None, Some(starred))]);
-    Ok(())
+async fn set_starred(folder: String, uid: u32, starred: bool) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let cfg = db::load_config()?;
+        let src = if folder == "inbox" { "INBOX" } else { folder.as_str() };
+        imap_client::set_starred(&cfg, src, uid, starred)?;
+        let _ = db::update_email_flags_in_cache(&folder, &[(uid, None, Some(starred))]);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
