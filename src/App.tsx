@@ -98,7 +98,7 @@ import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.41";
+const APP_VERSION = "0.1.42";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -1216,7 +1216,7 @@ export default function App() {
     setComposeBodyHtml(nextHtml);
   }
 
-  function openNewCompose(to = "", subject = "", body = "") {
+  function openNewCompose(to = "", subject = "", body = "", bodyHtmlOverride?: string) {
     setActiveDraftId(null);
     setComposeTo(to);
     setComposeCc("");
@@ -1230,10 +1230,16 @@ export default function App() {
     const isReplyOrFwd = /^(re|rv|fwd?):/i.test(subject.trim());
     const sigId = isReplyOrFwd ? config.sig_reply_id : config.sig_new_id;
     const sigHtml = getSignatureHtmlById(sigId);
-    const initialHtml = body ? textToBasicHtml(body) : "";
-    setComposeBodyHtml(
-      sigHtml ? `${initialHtml}<br><br>${sigHtml}` : initialHtml
-    );
+    if (bodyHtmlOverride !== undefined) {
+      setComposeBodyHtml(
+        sigHtml ? `<br><br>${sigHtml}<br><br>${bodyHtmlOverride}` : `<br><br>${bodyHtmlOverride}`
+      );
+    } else {
+      const initialHtml = body ? textToBasicHtml(body) : "";
+      setComposeBodyHtml(
+        sigHtml ? `${initialHtml}<br><br>${sigHtml}` : initialHtml
+      );
+    }
     composeSeedRef.current += 1;
     setComposeSeed(composeSeedRef.current);
     setComposeFiles([]);
@@ -2927,20 +2933,26 @@ export default function App() {
     const subj = mail.subject.toLowerCase().startsWith("fwd:") || mail.subject.toLowerCase().startsWith("rv:")
       ? mail.subject
       : `Fwd: ${mail.subject}`;
-    const fwdHeader = [
-      "",
-      "",
+    const fwdMeta = [
       "---------- Mensaje reenviado ----------",
       `De: ${mail.from_name} <${mail.from_email}>`,
       `Fecha: ${mail.date_display}`,
       `Asunto: ${mail.subject}`,
       mail.to_email ? `Para: ${mail.to_email}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const fwdHeader = [
+      "",
+      "",
+      fwdMeta,
       "",
       mail.body_text || mail.snippet || "",
-    ]
-      .filter((line, i, arr) => !(line === "" && i > 0 && arr[i - 1] === ""))
-      .join("\n");
-    openNewCompose("", subj, fwdHeader);
+    ].join("\n");
+    const fwdHtml = mail.body_html
+      ? `${textToBasicHtml(fwdMeta)}<br><br>${sanitizeEmailHtml(mail.body_html)}`
+      : undefined;
+    openNewCompose("", subj, fwdHeader, fwdHtml);
     if (isTauri() && mail.attachments && mail.attachments.length > 0) {
       const folder = currentLabel || currentFolder;
       try {

@@ -95,9 +95,67 @@ pub async fn send_via_allytech(
         builder = builder.bcc(addr.parse().map_err(|e| format!("CCO inválido '{addr}': {e}"))?);
     }
 
+fn extract_inline_data_images(html: &str) -> (String, Vec<(String, String, Vec<u8>)>) {
+    let mut out = String::with_capacity(html.len());
+    let mut images: Vec<(String, String, Vec<u8>)> = Vec::new();
+    let mut rest = html;
+    let mut idx = 0usize;
+
+    while let Some(pos) = rest.find("data:image/") {
+        out.push_str(&rest[..pos]);
+        let after_prefix = &rest[pos..];
+        let end_pos = after_prefix
+            .find(|c: char| c == '"' || c == '\'' || c == ')' || c.is_whitespace() || c == '>')
+            .unwrap_or(after_prefix.len());
+        let data_uri = &after_prefix[..end_pos];
+        let mut replaced = false;
+
+        if let Some(b64_marker) = data_uri.find(";base64,") {
+            let mime = data_uri[5..b64_marker].to_string();
+            let b64_raw: String = data_uri[b64_marker + 8..]
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&b64_raw) {
+                if !bytes.is_empty() {
+                    idx += 1;
+                    let cid = format!("inline_img_{idx}@putruele.mail");
+                    out.push_str("cid:");
+                    out.push_str(&cid);
+                    images.push((cid, mime, bytes));
+                    replaced = true;
+                }
+            }
+        }
+
+        if !replaced {
+            out.push_str(data_uri);
+        }
+        rest = &after_prefix[end_pos..];
+    }
+    out.push_str(rest);
+    (out, images)
+}
+
     let body_part = if let Some(ref html) = req.body_html {
         if !html.trim().is_empty() {
-            Some(MultiPart::alternative_plain_html(req.body.clone(), html.clone()))
+            let (processed_html, inline_images) = extract_inline_data_images(html);
+            if inline_images.is_empty() {
+                Some(MultiPart::alternative_plain_html(req.body.clone(), processed_html))
+            } else {
+                let mut related = MultiPart::related().singlepart(SinglePart::html(processed_html));
+                for (cid, mime, bytes) in inline_images {
+                    let ct = mime
+                        .parse()
+                        .unwrap_or_else(|_| "image/png".parse().unwrap());
+                    related = related.singlepart(Attachment::new_inline(cid).body(bytes, ct));
+                }
+                Some(
+                    MultiPart::alternative()
+                        .singlepart(SinglePart::plain(req.body.clone()))
+                        .multipart(related),
+                )
+            }
         } else {
             None
         }
