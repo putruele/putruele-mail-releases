@@ -385,16 +385,38 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
   }, [otpStep, onPollOtpCode]);
 
   async function supaFetch(path: string, init: RequestInit = {}) {
+    const doReq = (token: string) =>
+      fetch(`${supaUrl}/rest/v1/${path}`, {
+        ...init,
+        headers: {
+          apikey: supaKey,
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          ...(init.headers || {}),
+        },
+      });
     const bearer = supaSessionRef.current?.access_token || supaKey;
-    const res = await fetch(`${supaUrl}/rest/v1/${path}`, {
-      ...init,
-      headers: {
-        apikey: supaKey,
-        Authorization: `Bearer ${bearer}`,
-        "Content-Type": "application/json",
-        ...(init.headers || {}),
-      },
-    });
+    let res = await doReq(bearer);
+    if (res.status === 401 && supaSessionRef.current?.refresh_token) {
+      try {
+        const refRes = await fetch(`${supaUrl}/auth/v1/token?grant_type=refresh_token`, {
+          method: "POST",
+          headers: { apikey: supaKey, "Content-Type": "application/json" },
+          body: JSON.stringify({ refresh_token: supaSessionRef.current.refresh_token }),
+        });
+        const refData = await refRes.json().catch(() => ({}));
+        if (refRes.ok && refData?.access_token) {
+          saveSupaSession({
+            access_token: refData.access_token,
+            refresh_token: refData.refresh_token || supaSessionRef.current.refresh_token,
+            expires_at: Math.floor(Date.now() / 1000) + Number(refData.expires_in || 3600),
+          });
+          res = await doReq(refData.access_token);
+        }
+      } catch {
+        // fall through to normal error handling
+      }
+    }
     if (!res.ok) {
       const txt = await res.text().catch(() => "");
       throw new Error(txt || `HTTP ${res.status}`);
@@ -434,9 +456,16 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
     };
     heartbeat();
     const iv = setInterval(heartbeat, 25000);
+    const onWake = () => {
+      if (!document.hidden) heartbeat();
+    };
+    window.addEventListener("focus", onWake);
+    document.addEventListener("visibilitychange", onWake);
     return () => {
       cancelled = true;
       clearInterval(iv);
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
     };
   }, [configured, supaUrl, supaKey, myEmail, myName, supaSession?.access_token]);
 
@@ -538,10 +567,10 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
     const loadActive = async () => {
       try {
         const data = (await supaFetch(
-          `chat_messages?channel_id=eq.${encodeURIComponent(activeChannelId)}&select=*&order=created_at.asc&limit=150`
+          `chat_messages?channel_id=eq.${encodeURIComponent(activeChannelId)}&select=*&order=created_at.desc&limit=150`
         )) as ChatMessage[];
         if (!cancelled && data) {
-          setMessages(data);
+          setMessages([...data].reverse());
         }
       } catch {
         // ignore
@@ -658,6 +687,16 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
         setMessages((prev) => [...prev, inserted[0]]);
         setLastMsgByChannel((prev) => ({ ...prev, [activeChannelId]: inserted[0] }));
       }
+      supaFetch("chat_users?on_conflict=email", {
+        method: "POST",
+        headers: { Prefer: "resolution=merge-duplicates" },
+        body: JSON.stringify({
+          email: myEmail,
+          name: myName,
+          domain: myEmail.split("@")[1] || "",
+          last_seen: new Date().toISOString(),
+        }),
+      }).catch(() => {});
     } catch (e: any) {
       setDraft(text);
       if (fileSnapshot) setPendingFile(fileSnapshot);
@@ -770,7 +809,7 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
     const otherEmail = activeChannelId.replace(/^dm:/, "").split("__").find((e) => e !== myEmail) || "";
     const u = users.find((x) => x.email === otherEmail);
     if (!u) return false;
-    return Date.now() - new Date(u.last_seen).getTime() < 75000;
+    return Date.now() - new Date(u.last_seen).getTime() < 120000;
   }, [activeChannelId, users, myEmail]);
 
   if (!configured) {
@@ -999,7 +1038,7 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
               const dmId = makeDmId(myEmail, u.email);
               const last = lastMsgByChannel[dmId];
               const unread = unreadByChannel[dmId] || 0;
-              const online = Date.now() - new Date(u.last_seen).getTime() < 75000;
+              const online = Date.now() - new Date(u.last_seen).getTime() < 120000;
               const active = activeChannelId === dmId;
               return (
                 <button
