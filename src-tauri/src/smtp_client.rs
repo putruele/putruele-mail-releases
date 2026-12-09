@@ -42,10 +42,45 @@ pub async fn test_smtp(cfg: &AccountConfig) -> Result<String, String> {
     }
 }
 
+pub async fn test_custom_smtp(
+    host: &str,
+    port: u16,
+    email: &str,
+    password: &str,
+) -> Result<String, String> {
+    let mut tmp = AccountConfig::default();
+    tmp.smtp_host = host.trim().to_string();
+    tmp.smtp_port = port;
+    tmp.smtp_email = email.trim().to_string();
+    tmp.smtp_password = password.to_string();
+    test_smtp(&tmp).await
+}
+
 pub async fn send_via_allytech(
     cfg: &AccountConfig,
     req: &SendEmailRequest,
 ) -> Result<Vec<u8>, String> {
+    let effective_cfg = if let Some(ref acc_id) = req.smtp_account_id {
+        if let Some(extra) = cfg.extra_smtp_accounts.iter().find(|a| &a.id == acc_id) {
+            let mut cloned = cfg.clone();
+            cloned.smtp_host = extra.smtp_host.clone();
+            cloned.smtp_port = extra.smtp_port;
+            cloned.smtp_email = extra.smtp_email.clone();
+            cloned.smtp_password = extra.smtp_password.clone();
+            cloned.smtp_display_name = if extra.smtp_display_name.trim().is_empty() {
+                cfg.smtp_display_name.clone()
+            } else {
+                extra.smtp_display_name.clone()
+            };
+            cloned
+        } else {
+            cfg.clone()
+        }
+    } else {
+        cfg.clone()
+    };
+    let cfg = &effective_cfg;
+
     let from_addr: lettre::Address = cfg
         .smtp_email
         .trim()

@@ -204,9 +204,56 @@ pub fn list_labels(cfg: &AccountConfig) -> Result<Vec<LabelInfo>, String> {
         if is_no_select {
             continue;
         }
+        let is_system_attr = name.attributes().iter().any(|a| {
+            let s = format!("{a:?}").to_lowercase();
+            s.contains("sent")
+                || s.contains("drafts")
+                || s.contains("trash")
+                || s.contains("junk")
+                || s.contains("spam")
+                || s.contains("archive")
+                || s.contains("flagged")
+                || s.contains("all")
+        });
+        if is_system_attr {
+            continue;
+        }
+        let decoded = decode_mutf7(&n);
+        let stripped = decoded
+            .strip_prefix("INBOX.")
+            .or_else(|| decoded.strip_prefix("INBOX/"))
+            .or_else(|| decoded.strip_prefix("inbox."))
+            .or_else(|| decoded.strip_prefix("inbox/"))
+            .unwrap_or(&decoded)
+            .to_string();
+        let low = stripped.trim().to_lowercase();
+        if matches!(
+            low.as_str(),
+            "sent"
+                | "sent mail"
+                | "sent messages"
+                | "sent items"
+                | "enviados"
+                | "drafts"
+                | "borradores"
+                | "trash"
+                | "deleted"
+                | "deleted items"
+                | "deleted messages"
+                | "papelera"
+                | "junk"
+                | "spam"
+                | "correo no deseado"
+                | "archive"
+                | "archivados"
+                | "all mail"
+                | "todos"
+        ) {
+            continue;
+        }
         out.push(LabelInfo {
             id: n.clone(),
-            name: decode_mutf7(&n),
+            name: stripped,
             color: palette[idx % palette.len()].to_string(),
             synced: true,
         });

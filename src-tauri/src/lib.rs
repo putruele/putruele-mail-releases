@@ -471,10 +471,37 @@ fn load_cached_labels() -> Result<Vec<LabelInfo>, String> {
 }
 
 #[tauri::command]
+fn save_labels_cache(labels: Vec<LabelInfo>) -> Result<(), String> {
+    db::save_labels_cache(&labels)
+}
+
+#[tauri::command]
+async fn test_custom_smtp(
+    host: String,
+    port: u16,
+    email: String,
+    password: String,
+) -> Result<String, String> {
+    smtp_client::test_custom_smtp(&host, port, &email, &password).await
+}
+
+#[tauri::command]
 async fn sync_labels() -> Result<Vec<LabelInfo>, String> {
     tokio::task::spawn_blocking(move || {
         let cfg = db::load_config()?;
-        let list = imap_client::list_labels(&cfg)?;
+        let mut list = imap_client::list_labels(&cfg)?;
+        if let Ok(existing) = db::load_labels_cache() {
+            let map: std::collections::HashMap<String, LabelInfo> =
+                existing.into_iter().map(|l| (l.id.clone(), l)).collect();
+            for item in &mut list {
+                if let Some(prev) = map.get(&item.id) {
+                    item.synced = prev.synced;
+                    if !prev.color.trim().is_empty() {
+                        item.color = prev.color.clone();
+                    }
+                }
+            }
+        }
         let _ = db::save_labels_cache(&list);
         Ok(list)
     })
@@ -1037,6 +1064,7 @@ async fn create_meeting_invite(req: models::CreateMeetingRequest) -> Result<Stri
             content_base64: b64,
             content_type: "text/calendar; charset=utf-8; method=REQUEST".to_string(),
         }],
+        smtp_account_id: None,
     };
     let _ = smtp_client::send_via_allytech(&cfg, &send_req).await?;
     Ok("ics".to_string())
@@ -1193,7 +1221,9 @@ pub fn run() {
             get_config,
             save_config,
             test_smtp,
+            test_custom_smtp,
             test_imap,
+            save_labels_cache,
             load_cached_folder,
             get_unread_counts,
             sync_folder,

@@ -24,6 +24,19 @@ export async function testSmtp(config: AccountConfig): Promise<string> {
   return invoke("test_smtp", { config });
 }
 
+export async function testCustomSmtp(
+  host: string,
+  port: number,
+  email: string,
+  password: string
+): Promise<string> {
+  return invoke("test_custom_smtp", { host, port, email, password });
+}
+
+export async function saveLabelsCache(labels: LabelInfo[]): Promise<void> {
+  return invoke("save_labels_cache", { labels });
+}
+
 export async function testImap(config: AccountConfig): Promise<string> {
   return invoke("test_imap", { config });
 }

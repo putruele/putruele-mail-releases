@@ -29,6 +29,17 @@ export interface AccountConfig {
   chat_allowed_emails?: string;
   rules?: MailRule[];
   calendar_ics_url?: string;
+  extra_smtp_accounts?: ExtraSmtpAccount[];
+}
+
+export interface ExtraSmtpAccount {
+  id: string;
+  label: string;
+  smtp_host: string;
+  smtp_port: number;
+  smtp_email: string;
+  smtp_password: string;
+  smtp_display_name: string;
 }
 
 export interface IcsEventInfo {
@@ -179,6 +190,7 @@ export interface SendEmailRequest {
     content_base64: string;
     content_type: string;
   }[];
+  smtp_account_id?: string;
 }
 
 export interface IncrementalSyncResult {

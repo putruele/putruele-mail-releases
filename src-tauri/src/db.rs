@@ -186,7 +186,15 @@ pub fn load_config() -> Result<AccountConfig, String> {
         cfg.oauth_client_secret = p3;
         cfg.oauth_access_token = p4;
         cfg.oauth_refresh_token = p5;
-        if m1 || m2 || m3 || m4 || m5 {
+        let mut extra_migrated = false;
+        for acc in &mut cfg.extra_smtp_accounts {
+            let (ep, em) = dpapi_unprotect(&acc.smtp_password);
+            acc.smtp_password = ep;
+            if em {
+                extra_migrated = true;
+            }
+        }
+        if m1 || m2 || m3 || m4 || m5 || extra_migrated {
             // Migrar automáticamente claves viejas en texto plano a DPAPI cifrado
             let _ = save_config(&cfg);
         }
@@ -204,6 +212,9 @@ pub fn save_config(cfg: &AccountConfig) -> Result<(), String> {
     protected.oauth_client_secret = dpapi_protect(&protected.oauth_client_secret);
     protected.oauth_access_token = dpapi_protect(&protected.oauth_access_token);
     protected.oauth_refresh_token = dpapi_protect(&protected.oauth_refresh_token);
+    for acc in &mut protected.extra_smtp_accounts {
+        acc.smtp_password = dpapi_protect(&acc.smtp_password);
+    }
     let json = serde_json::to_string(&protected).map_err(|e| e.to_string())?;
     conn.execute(
         "INSERT INTO config (id, json) VALUES (1, ?1)

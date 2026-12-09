@@ -59,6 +59,7 @@ import {
   removeScheduled,
   saveConfig,
   saveContactGroup,
+  saveLabelsCache,
   saveStickyNote,
   searchCachedAttachments,
   searchServerEmails,
@@ -72,6 +73,7 @@ import {
   syncFolder,
   loadCachedLabels,
   syncLabels,
+  testCustomSmtp,
   testImap,
   testSmtp,
   type OutboxItem,
@@ -84,6 +86,7 @@ import type {
   ContactGroupInfo,
   ContactInfo,
   EmailRecord,
+  ExtraSmtpAccount,
   LabelInfo,
   MailRule,
   QuotaInfo,
@@ -98,7 +101,7 @@ import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.43";
+const APP_VERSION = "0.1.44";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -298,7 +301,7 @@ export default function App() {
   });
 
   const [emails, setEmails] = useState<EmailRecord[]>(DEMO_EMAILS);
-  const [labels, setLabels] = useState<LabelInfo[]>(DEMO_LABELS);
+  const [labels, setLabels] = useState<LabelInfo[]>(() => (isTauri() ? [] : DEMO_LABELS));
   const [contacts, setContacts] = useState<ContactInfo[]>([]);
   const [calendarEvents, setCalendarEvents] = useState<CalendarEventInfo[]>([]);
   const [tasks, setTasks] = useState<TaskItemInfo[]>([]);
@@ -1130,6 +1133,9 @@ export default function App() {
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
   const [activeRecipientField, setActiveRecipientField] = useState<"to" | "cc" | "bcc" | null>(null);
+  const [suggestIdx, setSuggestIdx] = useState<number>(0);
+  const [composeSmtpAccountId, setComposeSmtpAccountId] = useState<string>("");
+  const [extraSmtpTestMsg, setExtraSmtpTestMsg] = useState<Record<string, string>>({});
   const [bgStatus, setBgStatus] = useState<string | null>(null);
 
   type LocalDraft = {
@@ -1225,6 +1231,8 @@ export default function App() {
     setShowBcc(false);
     setComposeIsReplyAll(false);
     setActiveRecipientField(null);
+    setSuggestIdx(0);
+    setComposeSmtpAccountId("");
     setComposeSubject(subject);
     setComposeBody(body);
     const isReplyOrFwd = /^(re|rv|fwd?):/i.test(subject.trim());
@@ -2480,7 +2488,7 @@ export default function App() {
             });
           return [...brandNew, ...updated];
         });
-        syncLabels().then((lbls) => { if (lbls.length) setLabels(lbls); }).catch(() => {});
+        syncLabels().then((lbls) => { setLabels(lbls); }).catch(() => {});
         if (isFirstSetup) {
           localStorage.setItem("pm_initial_setup_done", "1");
           setInitialSyncState(null);
@@ -2521,7 +2529,7 @@ export default function App() {
       setProgressTask({ label: "Actualizando etiquetas...", pct: 85 });
       const lbls = await syncLabels();
       if (syncSeqRef.current !== seq) return;
-      if (lbls.length) setLabels(lbls);
+      setLabels(lbls);
       if (isFirstSetup) {
         setInitialSyncState({ pct: 40, step: "¡Bandeja lista! Continuando sincronización en segundo plano..." });
         localStorage.setItem("pm_initial_setup_done", "1");
@@ -3515,6 +3523,7 @@ export default function App() {
         content_base64: f.content_base64,
         content_type: f.content_type,
       })),
+      smtp_account_id: composeSmtpAccountId || undefined,
     };
     const item: ScheduledItem = {
       id: `sched_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -3581,6 +3590,7 @@ export default function App() {
         content_base64: f.content_base64,
         content_type: f.content_type,
       })),
+      smtp_account_id: composeSmtpAccountId || undefined,
     };
     const snapshotFiles = [...composeFiles];
     if (pendingSendTimerRef.current) {
@@ -5770,18 +5780,43 @@ export default function App() {
                             style={{ width: senderColWidth }}
                           >
                             {!currentLabel && currentFolder === "sent"
-                              ? `Para: ${
-                                  (m.to_email || "")
-                                    .split(",")
-                                    .map((part) => {
-                                      const trimmed = part.trim();
-                                      const idx = trimmed.indexOf("<");
-                                      if (idx > 0) return trimmed.slice(0, idx).replace(/["']/g, "").trim();
-                                      return trimmed.replace(/[<>]/g, "");
-                                    })
-                                    .filter(Boolean)
-                                    .join(", ") || "(Sin destinatario)"
-                                }`
+                              ? (() => {
+                                  const toText =
+                                    (m.to_email || "")
+                                      .split(",")
+                                      .map((part) => {
+                                        const trimmed = part.trim();
+                                        const idx = trimmed.indexOf("<");
+                                        if (idx > 0) return trimmed.slice(0, idx).replace(/["']/g, "").trim();
+                                        return trimmed.replace(/[<>]/g, "");
+                                      })
+                                      .filter(Boolean)
+                                      .join(", ") || "(Sin destinatario)";
+                                  const fromLow = (m.from_email || "").trim().toLowerCase();
+                                  const primarySmtp = (config.smtp_email || "").trim().toLowerCase();
+                                  const primaryGmail = (config.gmail_email || "").trim().toLowerCase();
+                                  const isSecondary =
+                                    Boolean(fromLow) && fromLow !== primarySmtp && fromLow !== primaryGmail;
+                                  const extraMatch = isSecondary
+                                    ? (config.extra_smtp_accounts || []).find(
+                                        (a) => (a.smtp_email || "").trim().toLowerCase() === fromLow
+                                      )
+                                    : undefined;
+                                  const outLabel = extraMatch?.label?.trim() || m.from_email;
+                                  return (
+                                    <span className="inline-flex items-center gap-1.5 min-w-0 max-w-full">
+                                      <span className="truncate">{`Para: ${toText}`}</span>
+                                      {isSecondary && (
+                                        <span
+                                          className="shrink-0 px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-sky-400 text-[9px] font-semibold"
+                                          title={`Enviado desde ${m.from_email}`}
+                                        >
+                                          📤 {outLabel}
+                                        </span>
+                                      )}
+                                    </span>
+                                  );
+                                })()
                               : m.from_name}
                           </span>
                         );
@@ -6680,14 +6715,59 @@ export default function App() {
           {!composeMin && (
             <div className="flex-1 flex flex-col min-h-0">
               <div className="px-4 divide-y divide-[var(--border)] text-xs shrink-0 border-b border-[var(--border)]">
-                <div className="py-1.5 text-[var(--muted-foreground)]">De: {config.smtp_email} (Allytech {config.smtp_port})</div>
+                {(config.extra_smtp_accounts || []).length > 0 ? (
+                  <div className="py-1.5 flex items-center gap-2 text-[var(--muted-foreground)]">
+                    <span className="shrink-0">De:</span>
+                    <select
+                      value={composeSmtpAccountId}
+                      onChange={(e) => setComposeSmtpAccountId(e.target.value)}
+                      className="flex-1 bg-[var(--background)] border border-[var(--border)] rounded px-2 py-0.5 text-xs text-[var(--foreground)] focus:outline-none"
+                    >
+                      <option value="">
+                        {config.smtp_email} (Principal • {config.smtp_port})
+                      </option>
+                      {(config.extra_smtp_accounts || []).map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.smtp_email} ({acc.label || acc.smtp_host} • {acc.smtp_port})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div className="py-1.5 text-[var(--muted-foreground)]">De: {config.smtp_email} (Allytech {config.smtp_port})</div>
+                )}
                 <div className="relative flex items-center gap-2 py-1.5">
                   <span className="text-[var(--muted-foreground)] shrink-0">Para</span>
                   <input
                     value={composeTo}
                     onBlur={() => setTimeout(() => setActiveRecipientField((f) => (f === "to" ? null : f)), 180)}
-                    onChange={(e) => { setComposeTo(e.target.value); setActiveRecipientField("to"); }}
-                    onKeyDown={(e) => { if (e.key === "Escape") setActiveRecipientField(null); }}
+                    onChange={(e) => { setComposeTo(e.target.value); setActiveRecipientField("to"); setSuggestIdx(0); }}
+                    onKeyDown={(e) => {
+                      const list = activeRecipientField === "to" ? getContactSuggestions(composeTo) : [];
+                      if (list.length > 0) {
+                        if (e.key === "ArrowDown") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setSuggestIdx((i) => (i + 1) % list.length);
+                          return;
+                        }
+                        if (e.key === "ArrowUp") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setSuggestIdx((i) => (i - 1 + list.length) % list.length);
+                          return;
+                        }
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          const pick = list[Math.min(suggestIdx, list.length - 1)];
+                          if (pick) applyContactSuggestion("to", pick.email);
+                          setSuggestIdx(0);
+                          return;
+                        }
+                      }
+                      if (e.key === "Escape") setActiveRecipientField(null);
+                    }}
                     placeholder="Escribí nombre o correo..."
                     className="flex-1 bg-transparent focus:outline-none text-sm min-w-0"
                   />
@@ -6731,12 +6811,15 @@ export default function App() {
                   <button type="button" onClick={() => setShowBcc(!showBcc)} className="shrink-0 hover:text-[var(--foreground)]">CCO</button>
                   {activeRecipientField === "to" && getContactSuggestions(composeTo).length > 0 && (
                     <div className="absolute left-0 right-0 top-9 z-[70] bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-1 max-h-48 overflow-y-auto">
-                      {getContactSuggestions(composeTo).map((c) => (
+                      {getContactSuggestions(composeTo).map((c, idx) => (
                         <button
                           key={c.email}
                           type="button"
-                          onMouseDown={(e) => { e.preventDefault(); applyContactSuggestion("to", c.email); }}
-                          className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)] flex items-center justify-between gap-2"
+                          onMouseEnter={() => setSuggestIdx(idx)}
+                          onMouseDown={(e) => { e.preventDefault(); applyContactSuggestion("to", c.email); setSuggestIdx(0); }}
+                          className={`w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 ${
+                            idx === suggestIdx ? "bg-[var(--primary)]/20 text-[var(--foreground)]" : "hover:bg-[var(--secondary)]"
+                          }`}
                         >
                           <span className="font-semibold truncate">{c.name}</span>
                           <span className="text-[var(--muted-foreground)] truncate">{c.email}</span>
@@ -6750,19 +6833,47 @@ export default function App() {
                     <input
                       value={composeCc}
                       onBlur={() => setTimeout(() => setActiveRecipientField((f) => (f === "cc" ? null : f)), 180)}
-                      onChange={(e) => { setComposeCc(e.target.value); setActiveRecipientField("cc"); }}
-                      onKeyDown={(e) => { if (e.key === "Escape") setActiveRecipientField(null); }}
+                      onChange={(e) => { setComposeCc(e.target.value); setActiveRecipientField("cc"); setSuggestIdx(0); }}
+                      onKeyDown={(e) => {
+                        const list = activeRecipientField === "cc" ? getContactSuggestions(composeCc) : [];
+                        if (list.length > 0) {
+                          if (e.key === "ArrowDown") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setSuggestIdx((i) => (i + 1) % list.length);
+                            return;
+                          }
+                          if (e.key === "ArrowUp") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setSuggestIdx((i) => (i - 1 + list.length) % list.length);
+                            return;
+                          }
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const pick = list[Math.min(suggestIdx, list.length - 1)];
+                            if (pick) applyContactSuggestion("cc", pick.email);
+                            setSuggestIdx(0);
+                            return;
+                          }
+                        }
+                        if (e.key === "Escape") setActiveRecipientField(null);
+                      }}
                       placeholder="CC"
                       className="w-full py-1.5 bg-transparent focus:outline-none"
                     />
                     {activeRecipientField === "cc" && getContactSuggestions(composeCc).length > 0 && (
                       <div className="absolute left-0 right-0 top-8 z-[70] bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-1 max-h-48 overflow-y-auto">
-                        {getContactSuggestions(composeCc).map((c) => (
+                        {getContactSuggestions(composeCc).map((c, idx) => (
                           <button
                             key={c.email}
                             type="button"
-                            onMouseDown={(e) => { e.preventDefault(); applyContactSuggestion("cc", c.email); }}
-                            className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)] flex items-center justify-between gap-2"
+                            onMouseEnter={() => setSuggestIdx(idx)}
+                            onMouseDown={(e) => { e.preventDefault(); applyContactSuggestion("cc", c.email); setSuggestIdx(0); }}
+                            className={`w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 ${
+                              idx === suggestIdx ? "bg-[var(--primary)]/20 text-[var(--foreground)]" : "hover:bg-[var(--secondary)]"
+                            }`}
                           >
                             <span className="font-semibold truncate">{c.name}</span>
                             <span className="text-[var(--muted-foreground)] truncate">{c.email}</span>
@@ -6777,19 +6888,47 @@ export default function App() {
                     <input
                       value={composeBcc}
                       onBlur={() => setTimeout(() => setActiveRecipientField((f) => (f === "bcc" ? null : f)), 180)}
-                      onChange={(e) => { setComposeBcc(e.target.value); setActiveRecipientField("bcc"); }}
-                      onKeyDown={(e) => { if (e.key === "Escape") setActiveRecipientField(null); }}
+                      onChange={(e) => { setComposeBcc(e.target.value); setActiveRecipientField("bcc"); setSuggestIdx(0); }}
+                      onKeyDown={(e) => {
+                        const list = activeRecipientField === "bcc" ? getContactSuggestions(composeBcc) : [];
+                        if (list.length > 0) {
+                          if (e.key === "ArrowDown") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setSuggestIdx((i) => (i + 1) % list.length);
+                            return;
+                          }
+                          if (e.key === "ArrowUp") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setSuggestIdx((i) => (i - 1 + list.length) % list.length);
+                            return;
+                          }
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const pick = list[Math.min(suggestIdx, list.length - 1)];
+                            if (pick) applyContactSuggestion("bcc", pick.email);
+                            setSuggestIdx(0);
+                            return;
+                          }
+                        }
+                        if (e.key === "Escape") setActiveRecipientField(null);
+                      }}
                       placeholder="CCO"
                       className="w-full py-1.5 bg-transparent focus:outline-none"
                     />
                     {activeRecipientField === "bcc" && getContactSuggestions(composeBcc).length > 0 && (
                       <div className="absolute left-0 right-0 top-8 z-[70] bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-1 max-h-48 overflow-y-auto">
-                        {getContactSuggestions(composeBcc).map((c) => (
+                        {getContactSuggestions(composeBcc).map((c, idx) => (
                           <button
                             key={c.email}
                             type="button"
-                            onMouseDown={(e) => { e.preventDefault(); applyContactSuggestion("bcc", c.email); }}
-                            className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)] flex items-center justify-between gap-2"
+                            onMouseEnter={() => setSuggestIdx(idx)}
+                            onMouseDown={(e) => { e.preventDefault(); applyContactSuggestion("bcc", c.email); setSuggestIdx(0); }}
+                            className={`w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 ${
+                              idx === suggestIdx ? "bg-[var(--primary)]/20 text-[var(--foreground)]" : "hover:bg-[var(--secondary)]"
+                            }`}
                           >
                             <span className="font-semibold truncate">{c.name}</span>
                             <span className="text-[var(--muted-foreground)] truncate">{c.email}</span>
@@ -7512,6 +7651,164 @@ export default function App() {
                   </button>
                   <span>{smtpTestMsg}</span>
                 </div>
+
+                <div className="pt-3 border-t border-[var(--border)] space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="font-semibold">Cuentas SMTP adicionales de salida (opcional)</div>
+                      <div className="text-[11px] text-[var(--muted-foreground)]">
+                        Agregá otros dominios/remitentes para elegir en <strong>De:</strong> al redactar (sigue bajando mails de tu cuenta principal).
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextAcc: ExtraSmtpAccount = {
+                          id: `smtp_${Date.now()}`,
+                          label: "",
+                          smtp_host: config.smtp_host || "",
+                          smtp_port: config.smtp_port || 465,
+                          smtp_email: "",
+                          smtp_password: "",
+                          smtp_display_name: config.smtp_display_name || "",
+                        };
+                        setConfig({
+                          ...config,
+                          extra_smtp_accounts: [...(config.extra_smtp_accounts || []), nextAcc],
+                        });
+                      }}
+                      className="px-2.5 py-1 rounded bg-[var(--secondary)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] text-[11px] font-semibold cursor-pointer shrink-0"
+                    >
+                      + Agregar cuenta SMTP
+                    </button>
+                  </div>
+                  {(config.extra_smtp_accounts || []).map((acc, idx) => (
+                    <div key={acc.id} className="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)]/60 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-[var(--primary)]">
+                          Cuenta salida #{idx + 2}{acc.label ? ` • ${acc.label}` : ""}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!isTauri()) return setExtraSmtpTestMsg((p) => ({ ...p, [acc.id]: "OK en vista previa" }));
+                              setExtraSmtpTestMsg((p) => ({ ...p, [acc.id]: "Probando..." }));
+                              try {
+                                const msg = await testCustomSmtp(acc.smtp_host, acc.smtp_port, acc.smtp_email, acc.smtp_password);
+                                setExtraSmtpTestMsg((p) => ({ ...p, [acc.id]: msg }));
+                              } catch (e: any) {
+                                setExtraSmtpTestMsg((p) => ({ ...p, [acc.id]: String(e) }));
+                              }
+                            }}
+                            className="px-2 py-0.5 rounded bg-[var(--secondary)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] text-[10px] font-semibold cursor-pointer"
+                          >
+                            Probar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setConfig({
+                                ...config,
+                                extra_smtp_accounts: (config.extra_smtp_accounts || []).filter((x) => x.id !== acc.id),
+                              })
+                            }
+                            className="px-2 py-0.5 rounded hover:bg-red-500/20 text-red-400 text-[10px] cursor-pointer"
+                            title="Eliminar esta cuenta SMTP"
+                          >
+                            🗑️ Quitar
+                          </button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          value={acc.label}
+                          onChange={(e) =>
+                            setConfig({
+                              ...config,
+                              extra_smtp_accounts: (config.extra_smtp_accounts || []).map((x) =>
+                                x.id === acc.id ? { ...x, label: e.target.value } : x
+                              ),
+                            })
+                          }
+                          placeholder="Alias corto (ej: Ventas, Otro Dominio)"
+                          className="px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] text-xs"
+                        />
+                        <input
+                          value={acc.smtp_display_name}
+                          onChange={(e) =>
+                            setConfig({
+                              ...config,
+                              extra_smtp_accounts: (config.extra_smtp_accounts || []).map((x) =>
+                                x.id === acc.id ? { ...x, smtp_display_name: e.target.value } : x
+                              ),
+                            })
+                          }
+                          placeholder="Nombre visible (opcional)"
+                          className="px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] text-xs"
+                        />
+                        <input
+                          value={acc.smtp_host}
+                          onChange={(e) =>
+                            setConfig({
+                              ...config,
+                              extra_smtp_accounts: (config.extra_smtp_accounts || []).map((x) =>
+                                x.id === acc.id ? { ...x, smtp_host: e.target.value } : x
+                              ),
+                            })
+                          }
+                          placeholder="Host SMTP (ej: mail.tudominio.com)"
+                          className="px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] text-xs"
+                        />
+                        <select
+                          value={acc.smtp_port}
+                          onChange={(e) =>
+                            setConfig({
+                              ...config,
+                              extra_smtp_accounts: (config.extra_smtp_accounts || []).map((x) =>
+                                x.id === acc.id ? { ...x, smtp_port: Number(e.target.value) } : x
+                              ),
+                            })
+                          }
+                          className="px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] text-xs"
+                        >
+                          <option value={465}>465 (SSL/TLS)</option>
+                          <option value={587}>587 (STARTTLS)</option>
+                        </select>
+                        <input
+                          value={acc.smtp_email}
+                          onChange={(e) =>
+                            setConfig({
+                              ...config,
+                              extra_smtp_accounts: (config.extra_smtp_accounts || []).map((x) =>
+                                x.id === acc.id ? { ...x, smtp_email: e.target.value } : x
+                              ),
+                            })
+                          }
+                          placeholder="Email remitente (ej: ventas@otro.com)"
+                          className="px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] text-xs"
+                        />
+                        <input
+                          type="password"
+                          value={acc.smtp_password}
+                          onChange={(e) =>
+                            setConfig({
+                              ...config,
+                              extra_smtp_accounts: (config.extra_smtp_accounts || []).map((x) =>
+                                x.id === acc.id ? { ...x, smtp_password: e.target.value } : x
+                              ),
+                            })
+                          }
+                          placeholder="Contraseña SMTP"
+                          className="px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] text-xs"
+                        />
+                      </div>
+                      {extraSmtpTestMsg[acc.id] && (
+                        <div className="text-[11px] text-[var(--muted-foreground)]">{extraSmtpTestMsg[acc.id]}</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -7682,11 +7979,11 @@ export default function App() {
                         <input
                           type="checkbox"
                           checked={l.synced}
-                          onChange={() =>
-                            setLabels((prev) =>
-                              prev.map((x) => (x.id === l.id ? { ...x, synced: !x.synced } : x))
-                            )
-                          }
+                          onChange={() => {
+                            const next = labels.map((x) => (x.id === l.id ? { ...x, synced: !x.synced } : x));
+                            setLabels(next);
+                            if (isTauri()) saveLabelsCache(next).catch(() => {});
+                          }}
                           className="accent-[var(--primary)]"
                         />
                         <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: l.color }} />

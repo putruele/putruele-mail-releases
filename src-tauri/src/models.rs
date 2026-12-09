@@ -48,6 +48,21 @@ pub struct AccountConfig {
     pub rules: Vec<MailRule>,
     #[serde(default)]
     pub calendar_ics_url: String,
+    #[serde(default)]
+    pub extra_smtp_accounts: Vec<ExtraSmtpAccount>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtraSmtpAccount {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub smtp_email: String,
+    pub smtp_password: String,
+    #[serde(default)]
+    pub smtp_display_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -144,6 +159,7 @@ impl Default for AccountConfig {
             chat_allowed_emails: String::new(),
             rules: Vec::new(),
             calendar_ics_url: String::new(),
+            extra_smtp_accounts: Vec::new(),
         }
     }
 }
@@ -250,6 +266,8 @@ pub struct SendEmailRequest {
     #[serde(default)]
     pub body_html: Option<String>,
     pub attachments: Vec<SendAttachmentInput>,
+    #[serde(default)]
+    pub smtp_account_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
