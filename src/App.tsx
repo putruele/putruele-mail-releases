@@ -98,7 +98,7 @@ import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.42";
+const APP_VERSION = "0.1.43";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -2247,6 +2247,9 @@ export default function App() {
   const activeFolderRef = useRef(currentLabel || currentFolder);
   const offlineModeRef = useRef(offlineMode);
   const offlineCancelRef = useRef(false);
+  const unreadCountsRef = useRef(unreadCounts);
+  const attemptedBgLabelsRef = useRef<Set<string>>(new Set());
+  const bgRoundVisitedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => { emailsRef.current = emails; }, [emails]);
   useEffect(() => { labelsRef.current = labels; }, [labels]);
@@ -2254,6 +2257,7 @@ export default function App() {
   useEffect(() => { syncingRef.current = syncing; }, [syncing]);
   useEffect(() => { activeFolderRef.current = currentLabel || currentFolder; }, [currentFolder, currentLabel]);
   useEffect(() => { offlineModeRef.current = offlineMode; }, [offlineMode]);
+  useEffect(() => { unreadCountsRef.current = unreadCounts; }, [unreadCounts]);
 
   useEffect(() => {
     if (!isTauri() || !config.gmail_email || config.background_sync === false) return;
@@ -2362,8 +2366,17 @@ export default function App() {
         }
 
         if (queue.length > 0) {
+          if (bgRoundVisitedRef.current.size >= queue.length) {
+            bgRoundVisitedRef.current.clear();
+          }
+          const unreadFirst = queue.find(
+            (t) => (unreadCountsRef.current[t] || 0) > 0 && !bgRoundVisitedRef.current.has(t)
+          );
+          const unattempted = queue.find((t) => !attemptedBgLabelsRef.current.has(t));
           const idx = Math.floor((bgFolderIdxRef.current - 1) / (nextUncached ? 2 : 1)) % queue.length;
-          const target = queue[idx];
+          const target = unreadFirst || unattempted || queue[idx];
+          attemptedBgLabelsRef.current.add(target);
+          bgRoundVisitedRef.current.add(target);
           setBgStatus(`🔄 2do plano: sincronizando ${target}...`);
           const cachedTarget = await loadCachedFolder(target).catch(() => []);
           if (cachedTarget.length > 0) {
@@ -2518,8 +2531,15 @@ export default function App() {
       setProgressTask({ label: `Listo (${items.length} correos)`, pct: 100 });
     } catch (e: any) {
       if (isFirstSetup) setInitialSyncState(null);
-      const errStr = String(e || "");
-      if (config.auth_mode === "oauth2" && (errStr.includes("OAuth2") || errStr.toLowerCase().includes("token"))) {
+      const errLow = String(e || "").toLowerCase();
+      const isRealAuthFailure =
+        errLow.includes("invalid_grant") ||
+        errLow.includes("invalid_client") ||
+        errLow.includes("authentication failed") ||
+        errLow.includes("invalid credentials") ||
+        errLow.includes("token has been expired or revoked") ||
+        errLow.includes("401");
+      if (config.auth_mode === "oauth2" && isRealAuthFailure) {
         setOauthExpiredBanner(true);
       }
       if (syncSeqRef.current === seq) notify(`Error IMAP: ${e}`);
@@ -4616,26 +4636,66 @@ export default function App() {
               {!sidebarCollapsed && <span className="text-sm font-medium">Etiquetas</span>}
               <div className="flex items-center gap-0.5">
                 {!sidebarCollapsed && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      if (!isTauri() || offlineMode || !navigator.onLine) {
-                        notify(offlineMode || !navigator.onLine ? "Sin conexión para refrescar etiquetas" : "Modo vista previa");
-                        return;
-                      }
-                      try {
-                        const refreshed = await syncLabels();
-                        setLabels(refreshed);
-                        notify("✓ Etiquetas actualizadas desde Gmail");
-                      } catch (e: any) {
-                        notify(`Error actualizando etiquetas: ${e}`);
-                      }
-                    }}
-                    className="p-1 rounded-full hover:bg-[var(--secondary)] text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                    title="Actualizar lista de etiquetas desde Gmail"
-                  >
-                    ↻
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!isTauri() || offlineMode || !navigator.onLine) {
+                          notify(offlineMode || !navigator.onLine ? "Sin conexión para sincronizar etiquetas" : "Modo vista previa");
+                          return;
+                        }
+                        const targets = labels.filter((l) => l.synced).map((l) => l.id);
+                        if (targets.length === 0) {
+                          notify("No hay etiquetas marcadas para sincronizar");
+                          return;
+                        }
+                        try {
+                          for (let i = 0; i < targets.length; i++) {
+                            const id = targets[i];
+                            const pct = Math.round(((i + 1) / targets.length) * 100);
+                            setProgressTask({ label: `Sincronizando etiqueta "${id}" (${i + 1}/${targets.length})...`, pct });
+                            const cachedTarget = await loadCachedFolder(id).catch(() => []);
+                            if (cachedTarget.length > 0) {
+                              const maxUid = cachedTarget.reduce((mx, m) => (m.uid > mx ? m.uid : mx), 0);
+                              const recentUids = cachedTarget.slice(0, 60).map((m) => m.uid);
+                              await checkFolderIncremental(id, maxUid, recentUids).catch(() => {});
+                            } else {
+                              await syncFolder(id, config.sync_limit || 100).catch(() => {});
+                            }
+                            attemptedBgLabelsRef.current.add(id);
+                          }
+                          getUnreadCounts().then(setUnreadCounts).catch(() => {});
+                          notify(`✓ ${targets.length} etiquetas sincronizadas`);
+                        } finally {
+                          setTimeout(() => setProgressTask(null), 900);
+                        }
+                      }}
+                      className="p-1 rounded-full hover:bg-[var(--secondary)] text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                      title="Descargar correos de todas las etiquetas ahora"
+                    >
+                      📥
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!isTauri() || offlineMode || !navigator.onLine) {
+                          notify(offlineMode || !navigator.onLine ? "Sin conexión para refrescar etiquetas" : "Modo vista previa");
+                          return;
+                        }
+                        try {
+                          const refreshed = await syncLabels();
+                          setLabels(refreshed);
+                          notify("✓ Etiquetas actualizadas desde Gmail");
+                        } catch (e: any) {
+                          notify(`Error actualizando etiquetas: ${e}`);
+                        }
+                      }}
+                      className="p-1 rounded-full hover:bg-[var(--secondary)] text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                      title="Actualizar lista de etiquetas desde Gmail"
+                    >
+                      ↻
+                    </button>
+                  </>
                 )}
                 <button
                   onClick={() => setShowNewLabel(true)}
