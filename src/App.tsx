@@ -101,7 +101,7 @@ import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.47";
+const APP_VERSION = "0.1.48";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -144,16 +144,16 @@ const COLOR_THEMES: Record<string, Record<string, string>> = {
     "--link": "#0f6cbd",
   },
   "azul-marino-pro": {
-    "--background": "#0b1526",
-    "--sidebar": "#0f1e36",
-    "--card": "#132642",
-    "--border": "#23426e",
-    "--foreground": "#e2e8f0",
-    "--muted-foreground": "#94a3b8",
-    "--primary": "#38bdf8",
-    "--primary-foreground": "#0b1526",
-    "--secondary": "#1a3357",
-    "--link": "#7dd3fc",
+    "--background": "#0c090e",
+    "--sidebar": "#110c14",
+    "--card": "#16101a",
+    "--border": "#331e2c",
+    "--foreground": "#f8eff4",
+    "--muted-foreground": "#9e8795",
+    "--primary": "#e11d48",
+    "--primary-foreground": "#fff1f2",
+    "--secondary": "#24141f",
+    "--link": "#38bdf8",
   },
   "azul-ejecutivo": {
     "--background": "#e8effa",
@@ -192,16 +192,16 @@ const COLOR_THEMES: Record<string, Record<string, string>> = {
     "--link": "#fbbf24",
   },
   "agro-green": {
-    "--background": "#f3f7f4",
-    "--sidebar": "#f3f7f4",
-    "--card": "#ffffff",
-    "--border": "#d5e3d8",
-    "--foreground": "#1a2e22",
-    "--muted-foreground": "#5b7062",
-    "--primary": "#15803d",
-    "--primary-foreground": "#ffffff",
-    "--secondary": "#e3f0e7",
-    "--link": "#15803d",
+    "--background": "#080c18",
+    "--sidebar": "#0c1122",
+    "--card": "#10172b",
+    "--border": "#222e4f",
+    "--foreground": "#eef4ff",
+    "--muted-foreground": "#8798bd",
+    "--primary": "#c026d3",
+    "--primary-foreground": "#fdf4ff",
+    "--secondary": "#18213d",
+    "--link": "#22d3ee",
   },
   "slate-pro": {
     "--background": "#18202c",
@@ -232,11 +232,11 @@ const COLOR_THEMES: Record<string, Record<string, string>> = {
 const THEME_LABELS: Record<string, string> = {
   "gmail-dark": "Oscuro",
   "outlook-blue": "Outlook",
-  "azul-marino-pro": "Marino",
+  "azul-marino-pro": "Tokyo",
   "azul-ejecutivo": "Ejecutivo",
   "verde-bosque": "Matrix",
   "grafito-ambar": "Ámbar",
-  "agro-green": "Agro",
+  "agro-green": "Cyber",
   "slate-pro": "Niebla",
   "warm-sand": "Zen",
 };
@@ -3147,6 +3147,47 @@ export default function App() {
         e.preventDefault();
         if (kbOpenTimerRef.current) window.clearTimeout(kbOpenTimerRef.current);
         handleOpenMail(target, layoutMode === "gmail");
+        return;
+      }
+
+      if (e.key === "Delete") {
+        if (selectedUids.length > 0) {
+          e.preventDefault();
+          const inTrash = !currentLabel && currentFolder === "trash";
+          if (inTrash) {
+            const msg = `¿Eliminar definitivamente estos ${selectedUids.length} correos de la Papelera?`;
+            const run = async () => {
+              const ok = isTauri()
+                ? await confirmDialog(msg, { title: "Eliminar definitivamente", kind: "warning", okLabel: "Eliminar", cancelLabel: "Cancelar" })
+                : window.confirm(msg);
+              if (ok) handleBulkAction("delete");
+            };
+            run();
+          } else {
+            handleBulkAction("delete");
+          }
+          return;
+        }
+        if (selectedUid === null) return;
+        const curIdx = pagedEmails.findIndex((m) => m.uid === selectedUid);
+        if (curIdx === -1) return;
+        const target = pagedEmails[curIdx];
+        e.preventDefault();
+        const nextMail = pagedEmails[curIdx + 1] || pagedEmails[curIdx - 1] || null;
+        const inTrash = !currentLabel && currentFolder === "trash";
+        const doDel = async () => {
+          if (inTrash) {
+            const msg = `¿Eliminar definitivamente "${target.subject}" de la Papelera?`;
+            const ok = isTauri()
+              ? await confirmDialog(msg, { title: "Eliminar definitivamente", kind: "warning", okLabel: "Eliminar", cancelLabel: "Cancelar" })
+              : window.confirm(msg);
+            if (!ok) return;
+          }
+          if (kbOpenTimerRef.current) window.clearTimeout(kbOpenTimerRef.current);
+          setSelectedUid(nextMail ? nextMail.uid : null);
+          handleDelete(target);
+        };
+        doDel();
       }
     };
 
@@ -3174,6 +3215,7 @@ export default function App() {
     readingFull,
     pagedEmails,
     selectedUid,
+    selectedUids,
     layoutMode,
   ]);
 
@@ -4670,7 +4712,7 @@ export default function App() {
             className={`relative flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition shadow-md ${
               showNotes
                 ? "bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 ring-2 ring-amber-300/60"
-                : ["outlook-blue", "agro-green", "azul-ejecutivo"].includes(activeTheme)
+                : ["outlook-blue", "azul-ejecutivo"].includes(activeTheme)
                 ? "bg-amber-100 border border-amber-500/70 text-amber-900 hover:bg-amber-200"
                 : "bg-gradient-to-r from-amber-500/20 to-orange-500/20 border border-amber-400/50 text-amber-300 hover:from-amber-400/30 hover:to-orange-400/30 hover:border-amber-300"
             }`}
@@ -4875,6 +4917,10 @@ export default function App() {
                   appTab === "mail"
                     ? activeTheme === "verde-bosque"
                       ? "bg-[#10282e] text-[#22d3ee] border border-[#22d3ee]/45 shadow"
+                      : activeTheme === "agro-green"
+                      ? "bg-gradient-to-r from-[#22d3ee]/20 to-[#e879f9]/20 text-[#ecfeff] border border-[#22d3ee]/50 shadow"
+                      : activeTheme === "azul-marino-pro"
+                      ? "bg-gradient-to-r from-[#f43f5e]/20 to-[#38bdf8]/15 text-[#fff1f2] border border-[#f43f5e]/55 shadow"
                       : "bg-[var(--primary)] text-[var(--primary-foreground)] shadow"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 }`}
@@ -4889,6 +4935,10 @@ export default function App() {
                   appTab === "chat"
                     ? activeTheme === "verde-bosque"
                       ? "bg-[#0d2d2a] text-[#34d399] border border-[#34d399]/45 shadow"
+                      : activeTheme === "agro-green"
+                      ? "bg-gradient-to-r from-[#e879f9]/20 to-[#22d3ee]/20 text-[#fdf4ff] border border-[#e879f9]/50 shadow"
+                      : activeTheme === "azul-marino-pro"
+                      ? "bg-gradient-to-r from-[#38bdf8]/20 to-[#f43f5e]/15 text-[#f0f9ff] border border-[#38bdf8]/50 shadow"
                       : "bg-emerald-600 text-white shadow"
                     : chatUnreadCount > 0
                     ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/50 animate-pulse"
@@ -4914,6 +4964,10 @@ export default function App() {
                 className={`group flex-1 inline-flex items-center justify-center gap-2 ${sidebarCollapsed ? "px-2 py-2.5" : "px-4 py-2.5"} rounded-2xl font-semibold text-sm shadow-md cursor-pointer hover:brightness-110 active:scale-[0.98] transition ${
                   activeTheme === "verde-bosque"
                     ? "bg-gradient-to-r from-[#0d2d2a] to-[#0e2a38] text-[#dcfff6] border border-[#22d3ee]/50"
+                    : activeTheme === "agro-green"
+                    ? "bg-gradient-to-r from-[#22d3ee]/20 to-[#e879f9]/25 text-[#ecfeff] border border-[#22d3ee]/55"
+                    : activeTheme === "azul-marino-pro"
+                    ? "bg-gradient-to-r from-[#f43f5e]/22 to-[#38bdf8]/15 text-[#fff1f2] border border-[#f43f5e]/55"
                     : "bg-[var(--primary)] text-[var(--primary-foreground)]"
                 }`}
               >
@@ -4985,7 +5039,7 @@ export default function App() {
                     handleMoveToLabel(uid, f.id);
                   }
                 }}
-                className={`relative w-full flex items-center ${sidebarCollapsed ? "justify-center px-2 py-2 rounded-full" : activeTheme === "verde-bosque" ? "gap-3 px-4 py-2 rounded-lg" : "gap-3 px-4 py-2 rounded-full"} transition ${
+                className={`relative w-full flex items-center ${sidebarCollapsed ? "justify-center px-2 py-2 rounded-full" : ["verde-bosque", "agro-green", "azul-marino-pro"].includes(activeTheme) ? "gap-3 px-4 py-2 rounded-lg" : "gap-3 px-4 py-2 rounded-full"} transition ${
                   !currentLabel && currentFolder === f.id
                     ? isSpamFlare
                       ? "bg-red-500/20 text-red-400 font-semibold border border-red-500/40"
@@ -4997,6 +5051,14 @@ export default function App() {
                       ? sidebarCollapsed
                         ? "bg-[#10282e]/90 text-white font-semibold border border-[#22d3ee]/50"
                         : "bg-[#10282e]/85 text-white font-semibold border-l-2 border-[#22d3ee]"
+                      : activeTheme === "agro-green"
+                      ? sidebarCollapsed
+                        ? "bg-[#18213d]/90 text-white font-semibold border border-[#e879f9]/55"
+                        : "bg-[#18213d]/90 text-white font-semibold border-l-2 border-[#e879f9]"
+                      : activeTheme === "azul-marino-pro"
+                      ? sidebarCollapsed
+                        ? "bg-[#24141f]/90 text-white font-semibold border border-[#f43f5e]/55"
+                        : "bg-[#24141f]/90 text-white font-semibold border-l-2 border-[#f43f5e]"
                       : "bg-[var(--primary)]/20 font-semibold"
                     : isSpamFlare
                     ? "bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/30 font-semibold"
@@ -6116,7 +6178,7 @@ export default function App() {
                 {pagedEmails.map((m, idx) => {
                   const hlColor = importantColors[m.uid];
                   const isImp = Boolean(hlColor);
-                  const isLight = ["outlook-blue", "agro-green", "azul-ejecutivo"].includes(activeTheme);
+                  const isLight = ["outlook-blue", "azul-ejecutivo"].includes(activeTheme);
                   const hlHexMap: Record<HighlightColor, string> = {
                     orange: isLight ? "#ea580c" : "#fb923c",
                     yellow: isLight ? "#ca8a04" : "#facc15",
