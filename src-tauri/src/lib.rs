@@ -238,6 +238,70 @@ fn save_attachment_to_path(path: String, base64_data: String) -> Result<String, 
     Ok(path)
 }
 
+fn is_searchable_attachment(filename: &str) -> bool {
+    let lower = filename.to_lowercase();
+    lower.ends_with(".xls")
+        || lower.ends_with(".xlsx")
+        || lower.ends_with(".xlsm")
+        || lower.ends_with(".ods")
+        || lower.ends_with(".pdf")
+        || lower.ends_with(".docx")
+        || lower.ends_with(".txt")
+        || lower.ends_with(".csv")
+        || lower.ends_with(".json")
+        || lower.ends_with(".xml")
+        || lower.ends_with(".html")
+        || lower.ends_with(".htm")
+        || lower.ends_with(".md")
+        || lower.ends_with(".log")
+}
+
+fn strip_markup_to_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() / 2);
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        if ch == '<' {
+            in_tag = true;
+            out.push(' ');
+        } else if ch == '>' {
+            in_tag = false;
+        } else if !in_tag {
+            out.push(ch);
+        }
+    }
+    out.to_lowercase()
+}
+
+fn text_matches_query(text: &str, q: &str) -> bool {
+    if text.contains(q) {
+        return true;
+    }
+    // Normalización tolerante para números de remito/factura/CUIT (solo si hay >= 4 dígitos para evitar falsos positivos)
+    let q_digits: String = q.chars().filter(|c| c.is_ascii_digit()).collect();
+    if q_digits.len() >= 4 {
+        let q_alnum: String = q
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect();
+        let text_compact: String = text
+            .chars()
+            .filter(|c| !matches!(c, '.' | '-' | ',' | '/' | ' ' | '\t' | '\n' | '\r'))
+            .collect();
+        if !q_alnum.is_empty() && text_compact.contains(&q_alnum) {
+            return true;
+        }
+        if text_compact.contains(&q_digits) {
+            return true;
+        }
+        // También tolerar ceros a la izquierda (ej. buscar "0001-00007712" cuando Excel guarda "7712" o viceversa)
+        let q_no_zeros = q_digits.trim_start_matches('0');
+        if q_no_zeros.len() >= 4 && text_compact.contains(q_no_zeros) {
+            return true;
+        }
+    }
+    false
+}
+
 fn extract_attachment_text(filename: &str, bytes: &[u8]) -> String {
     let lower = filename.to_lowercase();
     if lower.ends_with(".txt")
@@ -257,19 +321,7 @@ fn extract_attachment_text(filename: &str, bytes: &[u8]) -> String {
                 use std::io::Read;
                 let mut xml = String::new();
                 if file.read_to_string(&mut xml).is_ok() {
-                    let mut out = String::with_capacity(xml.len() / 2);
-                    let mut in_tag = false;
-                    for ch in xml.chars() {
-                        if ch == '<' {
-                            in_tag = true;
-                            out.push(' ');
-                        } else if ch == '>' {
-                            in_tag = false;
-                        } else if !in_tag {
-                            out.push(ch);
-                        }
-                    }
-                    return out.to_lowercase();
+                    return strip_markup_to_text(&xml);
                 }
             }
         }
@@ -289,9 +341,16 @@ fn extract_attachment_text(filename: &str, bytes: &[u8]) -> String {
                     }
                 }
             }
-            return out.to_lowercase();
+            if !out.trim().is_empty() {
+                return out.to_lowercase();
+            }
         }
-        return String::new();
+        // Fallback para .xls exportados por sistemas ERP/facturación que por dentro son HTML, XML Spreadsheet o texto/TSV
+        let raw = String::from_utf8_lossy(bytes);
+        if raw.contains('<') && raw.contains('>') {
+            return strip_markup_to_text(&raw);
+        }
+        return raw.to_lowercase();
     }
     if lower.ends_with(".pdf") {
         if let Ok(txt) = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(bytes)) {
@@ -304,38 +363,126 @@ fn extract_attachment_text(filename: &str, bytes: &[u8]) -> String {
     String::new()
 }
 
+#[derive(serde::Serialize)]
+struct AttachmentSearchResult {
+    matched_uids: Vec<u32>,
+    cached_searchable: usize,
+    total_searchable: usize,
+    missing: Vec<(u32, String)>,
+}
+
 #[tauri::command]
 async fn search_cached_attachments(
     folder: String,
     candidates: Vec<(u32, Vec<String>)>,
     query: String,
-) -> Result<Vec<u32>, String> {
+) -> Result<AttachmentSearchResult, String> {
     tokio::task::spawn_blocking(move || {
         use base64::Engine;
         let q = query.trim().to_lowercase();
         if q.is_empty() {
-            return Ok(Vec::new());
+            return Ok(AttachmentSearchResult {
+                matched_uids: Vec::new(),
+                cached_searchable: 0,
+                total_searchable: 0,
+                missing: Vec::new(),
+            });
         }
-        let mut matched = Vec::new();
+        let mut matched_uids = Vec::new();
+        let mut cached_searchable = 0usize;
+        let mut total_searchable = 0usize;
+        let mut missing: Vec<(u32, String)> = Vec::new();
+
         for (uid, filenames) in candidates {
             let mut hit = false;
             for fname in filenames {
-                if fname.to_lowercase().contains(&q) {
+                let searchable = is_searchable_attachment(&fname);
+                if text_matches_query(&fname.to_lowercase(), &q) {
                     hit = true;
-                    break;
                 }
+                if !searchable {
+                    continue;
+                }
+                total_searchable += 1;
                 if let Some(cached) = db::load_cached_attachment(&folder, uid, &fname) {
-                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&cached.base64_data) {
-                        let text = extract_attachment_text(&cached.filename, &bytes);
-                        if text.contains(&q) {
-                            hit = true;
-                            break;
+                    cached_searchable += 1;
+                    if !hit {
+                        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&cached.base64_data) {
+                            let text = extract_attachment_text(&cached.filename, &bytes);
+                            if text_matches_query(&text, &q) {
+                                hit = true;
+                            }
                         }
                     }
+                } else {
+                    missing.push((uid, fname));
                 }
             }
             if hit {
-                matched.push(uid);
+                matched_uids.push(uid);
+            }
+        }
+        Ok(AttachmentSearchResult {
+            matched_uids,
+            cached_searchable,
+            total_searchable,
+            missing,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn fetch_and_search_attachments_batch(
+    folder: String,
+    items: Vec<(u32, String)>,
+    query: String,
+) -> Result<Vec<u32>, String> {
+    tokio::task::spawn_blocking(move || {
+        use base64::Engine;
+        use std::collections::HashMap;
+        let q = query.trim().to_lowercase();
+        if q.is_empty() || items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut matched: Vec<u32> = Vec::new();
+        let mut to_fetch_map: HashMap<u32, Vec<String>> = HashMap::new();
+        let mut uid_order: Vec<u32> = Vec::new();
+
+        for (uid, fname) in items {
+            if let Some(cached) = db::load_cached_attachment(&folder, uid, &fname) {
+                if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&cached.base64_data) {
+                    let text = extract_attachment_text(&cached.filename, &bytes);
+                    if text_matches_query(&text, &q) && !matched.contains(&uid) {
+                        matched.push(uid);
+                    }
+                }
+            } else {
+                if !to_fetch_map.contains_key(&uid) {
+                    uid_order.push(uid);
+                }
+                to_fetch_map.entry(uid).or_default().push(fname);
+            }
+        }
+
+        if !to_fetch_map.is_empty() {
+            let grouped: Vec<(u32, Vec<String>)> = uid_order
+                .into_iter()
+                .filter_map(|uid| to_fetch_map.remove(&uid).map(|f| (uid, f)))
+                .collect();
+            let cfg = db::load_config()?;
+            let fetched = imap_client::fetch_attachments_batch(&cfg, &folder, &grouped)?;
+            for (uid, att) in fetched {
+                if matched.contains(&uid) {
+                    continue;
+                }
+                if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&att.base64_data) {
+                    let text = extract_attachment_text(&att.filename, &bytes);
+                    if text_matches_query(&text, &q) {
+                        matched.push(uid);
+                    }
+                }
             }
         }
         Ok(matched)
@@ -1236,6 +1383,7 @@ pub fn run() {
             save_attachment_to_downloads,
             save_attachment_to_path,
             search_cached_attachments,
+            fetch_and_search_attachments_batch,
             open_attachment_with_os,
             prepare_attachment_drag_file,
             prepare_email_drag_file,

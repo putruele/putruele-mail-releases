@@ -1218,6 +1218,49 @@ pub fn fetch_attachment_data(
     })
 }
 
+pub fn fetch_attachments_batch(
+    cfg: &AccountConfig,
+    folder: &str,
+    grouped: &[(u32, Vec<String>)],
+) -> Result<Vec<(u32, AttachmentData)>, String> {
+    use base64::Engine;
+    if grouped.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut session = connect_imap(cfg)?;
+    let resolved = resolve_imap_folder(&mut session, folder)?;
+    session
+        .select(&resolved)
+        .map_err(|e| format!("No se pudo abrir '{resolved}': {e}"))?;
+
+    let mut results = Vec::new();
+    for (uid, filenames) in grouped {
+        let messages = match session.uid_fetch(uid.to_string(), "(UID BODY.PEEK[])") {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let Some(msg) = messages.iter().next() else { continue };
+        let Some(raw) = msg.body() else { continue };
+        let Ok(parsed) = parse_mail(raw) else { continue };
+        for fname in filenames {
+            if let Some((content_type, bytes)) = find_attachment_bytes(&parsed, fname) {
+                let size_bytes = bytes.len();
+                let base64_data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                let data = AttachmentData {
+                    filename: fname.clone(),
+                    content_type,
+                    base64_data,
+                    size_bytes,
+                };
+                crate::db::save_cached_attachment(folder, *uid, &data);
+                results.push((*uid, data));
+            }
+        }
+    }
+    let _ = session.logout();
+    Ok(results)
+}
+
 pub fn extract_contacts_from_sent(
     cfg: &AccountConfig,
     limit: usize,
@@ -1346,7 +1389,8 @@ pub fn search_server_emails(
     query: &str,
     limit: usize,
 ) -> Result<Vec<EmailRecord>, String> {
-    let q = query.trim().replace('"', " ");
+    let q = query.trim().replace('\\', " ").replace('"', " ");
+    let q = q.trim().to_string();
     if q.is_empty() {
         return Ok(Vec::new());
     }
@@ -1356,10 +1400,36 @@ pub fn search_server_emails(
         .select(&resolved)
         .map_err(|e| format!("No se pudo abrir '{resolved}': {e}"))?;
 
-    let imap_query = format!("OR (OR SUBJECT \"{q}\" FROM \"{q}\") TEXT \"{q}\"");
-    let uids_set = session
-        .uid_search(&imap_query)
-        .map_err(|e| format!("Error buscando en el servidor: {e}"))?;
+    let is_gmail = {
+        let host = cfg.imap_host.to_lowercase();
+        host.contains("gmail") || host.contains("googlemail")
+    };
+    let imap_fallback = format!("OR (OR SUBJECT \"{q}\" FROM \"{q}\") TEXT \"{q}\"");
+
+    // En Gmail, X-GM-RAW usa el motor de búsqueda de Gmail Web (incluye contenido de .xls, .xlsx, .pdf, .docx).
+    // Si la consulta contiene guiones (ej. remito 0001-00007712), se envuelve en comillas escapadas para que Gmail no interprete '-' como exclusión.
+    let uids_set = if is_gmail {
+        let gm_term = if q.contains('-') {
+            format!("\\\"{q}\\\"")
+        } else {
+            q.clone()
+        };
+        let gm_query = if gm_term.is_ascii() {
+            format!("X-GM-RAW \"{gm_term}\"")
+        } else {
+            format!("CHARSET UTF-8 X-GM-RAW \"{gm_term}\"")
+        };
+        match session.uid_search(&gm_query) {
+            Ok(set) => set,
+            Err(_) => session
+                .uid_search(&imap_fallback)
+                .map_err(|e| format!("Error buscando en el servidor: {e}"))?,
+        }
+    } else {
+        session
+            .uid_search(&imap_fallback)
+            .map_err(|e| format!("Error buscando en el servidor: {e}"))?
+    };
     let mut uids: Vec<u32> = uids_set.into_iter().collect();
     uids.sort_unstable();
     let cap = if limit == 0 { 50 } else { limit };

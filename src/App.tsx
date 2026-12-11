@@ -62,6 +62,7 @@ import {
   saveLabelsCache,
   saveStickyNote,
   searchCachedAttachments,
+  fetchAndSearchAttachmentsBatch,
   searchServerEmails,
   sendEmail,
   sendNativeNotification,
@@ -101,7 +102,7 @@ import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.48";
+const APP_VERSION = "0.1.49";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -961,7 +962,18 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [searchInAttachments, setSearchInAttachments] = useState<boolean>(false);
   const [attMatchedUids, setAttMatchedUids] = useState<Set<number>>(new Set());
+  const [serverMatchedUids, setServerMatchedUids] = useState<Set<number>>(new Set());
   const [searchingAttachments, setSearchingAttachments] = useState<boolean>(false);
+  const [attSearchStats, setAttSearchStats] = useState<{
+    cached: number;
+    total: number;
+    missing: [number, string][];
+  } | null>(null);
+  const [fetchingMissingAtts, setFetchingMissingAtts] = useState<boolean>(false);
+  const [missingAttsProgress, setMissingAttsProgress] = useState<{ done: number; total: number } | null>(null);
+  const fetchingMissingAttsRef = useRef<boolean>(false);
+  const missingAttsCancelRef = useRef<boolean>(false);
+  const previewModalRef = useRef<HTMLDivElement | null>(null);
   const [oauthExpiredBanner, setOauthExpiredBanner] = useState<boolean>(false);
   const [showNotes, setShowNotes] = useState<boolean>(false);
   const [stickyNotes, setStickyNotes] = useState<StickyNote[]>([]);
@@ -1134,8 +1146,10 @@ export default function App() {
     try {
       const found = await searchServerEmails(targetFolder, q, 50);
       if (found.length === 0) {
+        setServerMatchedUids(new Set());
         notify(`No se encontraron correos antiguos con "${q}" en esta carpeta`);
       } else {
+        setServerMatchedUids(new Set(found.map((x) => x.uid)));
         setEmails((prev) => {
           const existing = new Set(prev.map((x) => x.uid));
           const merged = [...prev, ...found.filter((x) => !existing.has(x.uid))];
@@ -1151,6 +1165,10 @@ export default function App() {
       setProgressTask(null);
     }
   }
+
+  useEffect(() => {
+    setServerMatchedUids(new Set());
+  }, [searchQuery, currentFolder, currentLabel]);
 
   // Fuera de oficina (Out of Office)
   const [showVacationModal, setShowVacationModal] = useState(false);
@@ -2530,7 +2548,7 @@ export default function App() {
     if (!isTauri() || !config.gmail_email || config.background_sync === false) return;
     const timer = setInterval(async () => {
       if (offlineModeRef.current || !navigator.onLine) return;
-      if (bgBusyRef.current || syncingRef.current || previewLoadingRef.current || sendingRef.current) return;
+      if (bgBusyRef.current || syncingRef.current || previewLoadingRef.current || sendingRef.current || fetchingMissingAttsRef.current) return;
       const cfg = configRef.current;
       const needsInboxCheck = Date.now() - lastInboxCheckRef.current >= 60_000;
       if (!needsInboxCheck && Date.now() - lastActivityRef.current < 10000) return;
@@ -2608,14 +2626,20 @@ export default function App() {
           return;
         }
 
-        // Pre-cachear adjuntos del último mes (30 días) en 2do plano para apertura instantánea
+        // Pre-cachear en 2do plano: primero documentos buscables (Excel/PDF/Word/texto <= 5 MB) hasta 90 días (tope sync_days),
+        // y luego el resto de adjuntos (<= 15 MB) de los últimos 30 días
         if (!preferLabelTurn) {
-          const attCutoff = Math.floor(Date.now() / 1000) - 30 * 86400;
+          const isSearchableDoc = (name: string) =>
+            /\.(xls|xlsx|xlsm|ods|pdf|docx|txt|csv|json|xml|html|htm|md|log)$/i.test(name);
+          const docDays = Math.min(90, cfg.sync_days || 90);
+          const docCutoff = Math.floor(Date.now() / 1000) - docDays * 86400;
+          const generalCutoff = Math.floor(Date.now() / 1000) - 30 * 86400;
           let targetAtt: { uid: number; filename: string } | null = null;
+          // Paso 1: priorizar documentos buscables hasta 90 días (<= 5 MB)
           for (const m of emailsRef.current) {
-            if (m.timestamp < attCutoff || !m.attachments || m.attachments.length === 0) continue;
+            if (m.timestamp < docCutoff || !m.attachments || m.attachments.length === 0) continue;
             for (const a of m.attachments) {
-              if (a.is_dangerous || a.size_bytes > 15 * 1024 * 1024) continue;
+              if (a.is_dangerous || a.size_bytes > 5 * 1024 * 1024 || !isSearchableDoc(a.filename)) continue;
               const k = `${activeFolder}:${m.uid}:${a.filename}`;
               if (!prefetchedAttsRef.current.has(k)) {
                 targetAtt = { uid: m.uid, filename: a.filename };
@@ -2624,6 +2648,22 @@ export default function App() {
               }
             }
             if (targetAtt) break;
+          }
+          // Paso 2: si ya están todos los documentos buscables, precargar resto de adjuntos de los últimos 30 días (<= 15 MB)
+          if (!targetAtt) {
+            for (const m of emailsRef.current) {
+              if (m.timestamp < generalCutoff || !m.attachments || m.attachments.length === 0) continue;
+              for (const a of m.attachments) {
+                if (a.is_dangerous || a.size_bytes > 15 * 1024 * 1024) continue;
+                const k = `${activeFolder}:${m.uid}:${a.filename}`;
+                if (!prefetchedAttsRef.current.has(k)) {
+                  targetAtt = { uid: m.uid, filename: a.filename };
+                  prefetchedAttsRef.current.add(k);
+                  break;
+                }
+              }
+              if (targetAtt) break;
+            }
           }
           if (targetAtt) {
             setBgStatus(`📎 2do plano: precargando "${targetAtt.filename.slice(0, 26)}"`);
@@ -2835,37 +2875,63 @@ export default function App() {
     return base.charAt(0).toUpperCase() + base.slice(1);
   }, [config.smtp_email]);
 
+  // Cancelar descarga bajo demanda solo si cambia carpeta, etiqueta, consulta o se destilda "En adjuntos"
+  useEffect(() => {
+    missingAttsCancelRef.current = true;
+    setFetchingMissingAtts(false);
+    setMissingAttsProgress(null);
+    fetchingMissingAttsRef.current = false;
+  }, [searchInAttachments, searchQuery, currentFolder, currentLabel]);
+
   useEffect(() => {
     const q = searchQuery.trim();
     if (!searchInAttachments || q.length < 2 || !isTauri()) {
       setAttMatchedUids(new Set());
+      setAttSearchStats(null);
       setSearchingAttachments(false);
       return;
     }
+    if (fetchingMissingAttsRef.current) return;
     let cancelled = false;
     setSearchingAttachments(true);
     const timer = setTimeout(async () => {
       try {
+        // Filtrar adjuntos <= 5 MB y no peligrosos para búsqueda de contenido
         const candidates: [number, string[]][] = emails
-          .filter((e) => e.attachments && e.attachments.length > 0)
-          .map((e) => [e.uid, e.attachments.map((a) => a.filename)]);
+          .filter((e) => e.uid > 0 && e.attachments && e.attachments.length > 0)
+          .map((e): [number, string[]] => [
+            e.uid,
+            e.attachments
+              .filter((a) => !a.is_dangerous && a.size_bytes <= 5 * 1024 * 1024)
+              .map((a) => a.filename),
+          ])
+          .filter(([, fnames]) => fnames.length > 0);
         if (candidates.length === 0) {
           if (!cancelled) {
             setAttMatchedUids(new Set());
+            setAttSearchStats({ cached: 0, total: 0, missing: [] });
             setSearchingAttachments(false);
           }
           return;
         }
-        const matched = await searchCachedAttachments(
+        const res = await searchCachedAttachments(
           currentLabel || currentFolder,
           candidates,
           q
         );
-        if (!cancelled) {
-          setAttMatchedUids(new Set(matched));
+        if (!cancelled && !fetchingMissingAttsRef.current) {
+          setAttMatchedUids(new Set(res.matched_uids));
+          setAttSearchStats({
+            cached: res.cached_searchable,
+            total: res.total_searchable,
+            missing: res.missing,
+          });
         }
       } catch {
-        if (!cancelled) setAttMatchedUids(new Set());
+        if (!cancelled && !fetchingMissingAttsRef.current) {
+          setAttMatchedUids(new Set());
+          setAttSearchStats(null);
+        }
       } finally {
         if (!cancelled) setSearchingAttachments(false);
       }
@@ -2875,6 +2941,68 @@ export default function App() {
       clearTimeout(timer);
     };
   }, [searchInAttachments, searchQuery, emails, currentFolder, currentLabel]);
+
+  async function handleFetchMissingAttachments() {
+    if (!isTauri() || !attSearchStats || attSearchStats.missing.length === 0) return;
+    if (offlineMode || !navigator.onLine) {
+      notify("Necesitás conexión (salí de Modo Offline) para descargar adjuntos faltantes");
+      return;
+    }
+    const q = searchQuery.trim();
+    if (q.length < 2) return;
+    const targetFolder = currentLabel || currentFolder;
+    const queue = [...attSearchStats.missing];
+    const initialCached = attSearchStats.cached;
+    const totalDocs = attSearchStats.total;
+
+    missingAttsCancelRef.current = false;
+    fetchingMissingAttsRef.current = true;
+    setFetchingMissingAtts(true);
+    setMissingAttsProgress({ done: 0, total: queue.length });
+
+    let processed = 0;
+    let totalNewHits = 0;
+    const BATCH_SIZE = 5;
+    try {
+      for (let i = 0; i < queue.length; i += BATCH_SIZE) {
+        if (missingAttsCancelRef.current) break;
+        const batch = queue.slice(i, i + BATCH_SIZE);
+        const batchMatched = await fetchAndSearchAttachmentsBatch(targetFolder, batch, q).catch(() => [] as number[]);
+        if (missingAttsCancelRef.current) break;
+        processed += batch.length;
+        if (batchMatched.length > 0) {
+          totalNewHits += batchMatched.length;
+          setAttMatchedUids((prev) => {
+            const next = new Set(prev);
+            for (const u of batchMatched) next.add(u);
+            return next;
+          });
+        }
+        const remaining = queue.slice(i + BATCH_SIZE);
+        setMissingAttsProgress({ done: processed, total: queue.length });
+        setAttSearchStats({
+          cached: Math.min(totalDocs, initialCached + processed),
+          total: totalDocs,
+          missing: remaining,
+        });
+      }
+      if (!missingAttsCancelRef.current) {
+        if (totalNewHits > 0) {
+          notify(`📎 Se encontraron ${totalNewHits} coincidencia(s) en los adjuntos descargados`);
+        } else {
+          notify(`📎 Se revisaron los ${processed} adjuntos faltantes sin nuevas coincidencias`);
+        }
+      }
+    } finally {
+      fetchingMissingAttsRef.current = false;
+      setFetchingMissingAtts(false);
+      setMissingAttsProgress(null);
+    }
+  }
+
+  function handleCancelMissingAttachments() {
+    missingAttsCancelRef.current = true;
+  }
 
   const filteredEmails = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -2975,7 +3103,14 @@ export default function App() {
 
       if (fHas && !fullHay.includes(fHas)) return false;
       if (fNot && fullHay.includes(fNot)) return false;
-      if (q && !fullHay.includes(q) && !(searchInAttachments && attMatchedUids.has(e.uid))) return false;
+      if (
+        q &&
+        !fullHay.includes(q) &&
+        !(searchInAttachments && attMatchedUids.has(e.uid)) &&
+        !serverMatchedUids.has(e.uid)
+      ) {
+        return false;
+      }
 
       return true;
     });
@@ -3020,6 +3155,7 @@ export default function App() {
     searchQuery,
     searchInAttachments,
     attMatchedUids,
+    serverMatchedUids,
     sortCriteria,
     advFrom,
     advTo,
@@ -3073,30 +3209,103 @@ export default function App() {
     [filteredEmails, safePage]
   );
 
-  // Navegación por teclado en la lista de correos (↑ / ↓ + Enter / Esc)
+  // Enfocar el contenedor de vista previa de adjunto al abrir (para que Esc funcione incluso en PDFs)
+  useEffect(() => {
+    if (previewAtt) {
+      requestAnimationFrame(() => previewModalRef.current?.focus());
+    }
+  }, [previewAtt]);
+
+  // Navegación por teclado en la lista de correos (↑ / ↓ + Enter / Esc / Supr)
   const kbOpenTimerRef = useRef<number | null>(null);
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (appTab !== "mail") return;
-      if (!currentLabel && currentFolder === "scheduled") return;
-      if (composeOpen || showSettings || showAdvSearch || showVacationModal || showHelp || previewAtt || showNotes) {
-        return;
-      }
 
+      // Esc cierra siempre la capa más alta (respetando z-index); se ignora si hay spinner de carga
       if (e.key === "Escape") {
+        if (busyOverlay || previewLoading) return;
         if (ctxMenu) {
+          e.preventDefault();
           setCtxMenu(null);
           return;
         }
         if (hlPaletteUid !== null) {
+          e.preventDefault();
           setHlPaletteUid(null);
           return;
         }
-        if (readingFull) {
+        if (showHelp) {
+          e.preventDefault();
+          setShowHelp(false);
+          return;
+        }
+        if (showPrintPreview) {
+          e.preventDefault();
+          setShowPrintPreview(false);
+          return;
+        }
+        if (showCustomScheduleModal) {
+          e.preventDefault();
+          setShowCustomScheduleModal(false);
+          return;
+        }
+        if (previewAtt) {
+          e.preventDefault();
+          setPreviewAtt(null);
+          return;
+        }
+        if (showVacationModal) {
+          e.preventDefault();
+          setShowVacationModal(false);
+          return;
+        }
+        if (showMeetingModal) {
+          e.preventDefault();
+          setShowMeetingModal(false);
+          return;
+        }
+        if (showNewLabel) {
+          e.preventDefault();
+          setShowNewLabel(false);
+          return;
+        }
+        if (showAdvSearch) {
+          e.preventDefault();
+          setShowAdvSearch(false);
+          return;
+        }
+        if (showSettings) {
+          e.preventDefault();
+          setShowSettings(false);
+          return;
+        }
+        // No cerrar Redactar (composeOpen) con Esc para evitar perder borradores
+        if (readingFull && !composeOpen) {
+          e.preventDefault();
           setReadingFull(false);
           return;
         }
+        return;
+      }
+
+      if (appTab !== "mail") return;
+      if (!currentLabel && currentFolder === "scheduled") return;
+      if (
+        composeOpen ||
+        showSettings ||
+        showAdvSearch ||
+        showVacationModal ||
+        showMeetingModal ||
+        showNewLabel ||
+        showCustomScheduleModal ||
+        showPrintPreview ||
+        showHelp ||
+        previewAtt ||
+        showNotes ||
+        busyOverlay ||
+        previewLoading
+      ) {
         return;
       }
 
@@ -3207,9 +3416,15 @@ export default function App() {
     showSettings,
     showAdvSearch,
     showVacationModal,
+    showMeetingModal,
+    showNewLabel,
+    showCustomScheduleModal,
+    showPrintPreview,
     showHelp,
     previewAtt,
     showNotes,
+    busyOverlay,
+    previewLoading,
     ctxMenu,
     hlPaletteUid,
     readingFull,
@@ -4372,7 +4587,7 @@ export default function App() {
                   ? "border-emerald-400 bg-emerald-500/20 text-emerald-400 font-semibold animate-pulse"
                   : "border-emerald-500/45 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-500 dark:text-emerald-400 font-semibold"
               }`}
-              title="Busca también en correos viejos (años anteriores) directo en Gmail, más allá de los últimos 90 días"
+              title="Busca en correos viejos (todos los años) directo en Gmail, incluyendo contenido de Excel, PDF y Word"
             >
               <span>🌐</span>
               <span>{searchingServer ? "Buscando..." : "Mails viejos"}</span>
@@ -6017,6 +6232,48 @@ export default function App() {
               >
                 🧹 Vaciar Papelera
               </button>
+            </div>
+          )}
+
+          {searchInAttachments && searchQuery.trim().length >= 2 && attSearchStats && attSearchStats.total > 0 && (
+            <div className="shrink-0 px-4 py-1.5 border-b border-[var(--border)] bg-[var(--card)]/90 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0 text-[var(--muted-foreground)]">
+                <span>📎</span>
+                {fetchingMissingAtts && missingAttsProgress ? (
+                  <span className="text-[var(--foreground)] font-medium">
+                    Revisando adjuntos faltantes ({missingAttsProgress.done}/{missingAttsProgress.total})...
+                  </span>
+                ) : (
+                  <span>
+                    Revisados <strong className="text-[var(--foreground)]">{attSearchStats.cached}/{attSearchStats.total}</strong> documentos buscables (Excel, PDF, Word, texto)
+                    {attSearchStats.missing.length === 0 ? " — todos al día ✓" : ""}
+                  </span>
+                )}
+              </div>
+              {fetchingMissingAtts ? (
+                <button
+                  type="button"
+                  onClick={handleCancelMissingAttachments}
+                  className="px-2.5 py-0.5 rounded-lg border border-red-500/45 bg-red-500/15 hover:bg-red-500/25 text-red-400 font-semibold text-[11px] cursor-pointer shrink-0 transition"
+                >
+                  ⏹ Detener
+                </button>
+              ) : attSearchStats.missing.length > 0 ? (
+                offlineMode ? (
+                  <span className="text-[11px] text-amber-400/90 shrink-0">
+                    Faltan {attSearchStats.missing.length} (requiere conexión)
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleFetchMissingAttachments}
+                    className="px-2.5 py-0.5 rounded-lg border border-[var(--primary)]/50 bg-[var(--primary)]/15 hover:bg-[var(--primary)]/25 text-[var(--primary)] font-semibold text-[11px] cursor-pointer shrink-0 transition"
+                    title="Descarga y busca dentro de los documentos faltantes de esta carpeta (hasta 5 MB)"
+                  >
+                    📥 Buscar en los {attSearchStats.missing.length} faltantes
+                  </button>
+                )
+              ) : null}
             </div>
           )}
 
@@ -9200,7 +9457,9 @@ export default function App() {
       {/* ATTACHMENT PREVIEW MODAL */}
       {previewAtt && (
         <div
-          className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4"
+          ref={previewModalRef}
+          tabIndex={-1}
+          className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4 outline-none"
           onClick={() => setPreviewAtt(null)}
         >
           <div

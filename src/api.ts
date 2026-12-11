@@ -94,12 +94,27 @@ export async function saveAttachmentToPath(
   return invoke("save_attachment_to_path", { path, base64Data });
 }
 
+export interface AttachmentSearchResult {
+  matched_uids: number[];
+  cached_searchable: number;
+  total_searchable: number;
+  missing: [number, string][];
+}
+
 export async function searchCachedAttachments(
   folder: string,
   candidates: [number, string[]][],
   query: string
-): Promise<number[]> {
+): Promise<AttachmentSearchResult> {
   return invoke("search_cached_attachments", { folder, candidates, query });
+}
+
+export async function fetchAndSearchAttachmentsBatch(
+  folder: string,
+  items: [number, string][],
+  query: string
+): Promise<number[]> {
+  return invoke("fetch_and_search_attachments_batch", { folder, items, query });
 }
 
 export async function openAttachmentWithOs(
