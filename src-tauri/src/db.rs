@@ -421,6 +421,9 @@ pub fn get_unread_counts() -> Result<std::collections::HashMap<String, usize>, S
     let mut counts = std::collections::HashMap::new();
     for r in rows {
         if let Ok((folder, json)) = r {
+            if folder == "trash" {
+                *counts.entry("__trash_total".to_string()).or_insert(0) += 1;
+            }
             if let Ok(rec) = serde_json::from_str::<EmailRecord>(&json) {
                 if rec.unread {
                     *counts.entry(folder).or_insert(0) += 1;

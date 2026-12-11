@@ -101,7 +101,7 @@ import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.45";
+const APP_VERSION = "0.1.47";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -168,16 +168,16 @@ const COLOR_THEMES: Record<string, Record<string, string>> = {
     "--link": "#1d4ed8",
   },
   "verde-bosque": {
-    "--background": "#071713",
-    "--sidebar": "#0a1f19",
-    "--card": "#0e2922",
-    "--border": "#1d4d40",
-    "--foreground": "#ecfdf5",
-    "--muted-foreground": "#9ca3af",
-    "--primary": "#10b981",
-    "--primary-foreground": "#052e16",
-    "--secondary": "#14382f",
-    "--link": "#34d399",
+    "--background": "#04090b",
+    "--sidebar": "#071014",
+    "--card": "#0b181d",
+    "--border": "#163b42",
+    "--foreground": "#dcfff6",
+    "--muted-foreground": "#67a6ad",
+    "--primary": "#0891b2",
+    "--primary-foreground": "#ecfeff",
+    "--secondary": "#10282e",
+    "--link": "#22d3ee",
   },
   "grafito-ambar": {
     "--background": "#111113",
@@ -204,29 +204,41 @@ const COLOR_THEMES: Record<string, Record<string, string>> = {
     "--link": "#15803d",
   },
   "slate-pro": {
-    "--background": "#0f172a",
-    "--sidebar": "#0f172a",
-    "--card": "#1e293b",
-    "--border": "#334155",
-    "--foreground": "#f8fafc",
-    "--muted-foreground": "#94a3b8",
-    "--primary": "#38bdf8",
-    "--primary-foreground": "#0f172a",
-    "--secondary": "#283548",
-    "--link": "#38bdf8",
+    "--background": "#18202c",
+    "--sidebar": "#1b2431",
+    "--card": "#212c3b",
+    "--border": "#2f3d50",
+    "--foreground": "#ebf1f7",
+    "--muted-foreground": "#96a8bc",
+    "--primary": "#64b6c7",
+    "--primary-foreground": "#0b1a20",
+    "--secondary": "#263447",
+    "--link": "#8ed0de",
   },
   "warm-sand": {
-    "--background": "#faf7f2",
-    "--sidebar": "#faf7f2",
-    "--card": "#ffffff",
-    "--border": "#e6ded2",
-    "--foreground": "#292524",
-    "--muted-foreground": "#78716c",
-    "--primary": "#b45309",
-    "--primary-foreground": "#ffffff",
-    "--secondary": "#f2ebe0",
-    "--link": "#b45309",
+    "--background": "#1c2128",
+    "--sidebar": "#181c22",
+    "--card": "#22272e",
+    "--border": "#323944",
+    "--foreground": "#cdd9e5",
+    "--muted-foreground": "#768390",
+    "--primary": "#6cb6ff",
+    "--primary-foreground": "#131920",
+    "--secondary": "#2b313a",
+    "--link": "#8cc8ff",
   },
+};
+
+const THEME_LABELS: Record<string, string> = {
+  "gmail-dark": "Oscuro",
+  "outlook-blue": "Outlook",
+  "azul-marino-pro": "Marino",
+  "azul-ejecutivo": "Ejecutivo",
+  "verde-bosque": "Matrix",
+  "grafito-ambar": "Ámbar",
+  "agro-green": "Agro",
+  "slate-pro": "Niebla",
+  "warm-sand": "Zen",
 };
 
 const DEMO_EMAILS: EmailRecord[] = [
@@ -270,6 +282,240 @@ const DEMO_EMAILS: EmailRecord[] = [
     phishing_reasons: [],
     attachments: [],
   },
+  {
+    uid: 103,
+    folder: "inbox",
+    labels: ["Remitos cba"],
+    from_name: "Cristian Arnst",
+    from_email: "carnst@putruele.com.ar",
+    to_email: "mrivarola@putruele.com.ar",
+    subject: "Re: Transferencia Flete camión tomates ROCKY de MENDOZA a PILAR",
+    snippet: "Te confirmo que ya quedó impactada la transferencia y el remito...",
+    body_text: "Hola Matías,\n\nTe confirmo que ya quedó impactada la transferencia del flete Mendoza a Pilar.\n\nSaludos,\nCristian",
+    body_html: "",
+    date_display: "24 nov",
+    timestamp: 1763930000,
+    unread: false,
+    starred: false,
+    phishing_alert: false,
+    phishing_reasons: [],
+    attachments: [
+      { filename: "Comprobante_Flete_8821.pdf", content_type: "application/pdf", size_bytes: 98500, is_dangerous: false },
+    ],
+  },
+  {
+    uid: 104,
+    folder: "inbox",
+    labels: ["costos"],
+    from_name: "Depósito Putruele",
+    from_email: "deposito@putruele.com.ar",
+    to_email: "mrivarola@putruele.com.ar",
+    subject: "Stock cámara frigorífica #3 — Cierre semanal",
+    snippet: "Buen día, confirmamos ingreso de pallets y control de temperatura...",
+    body_text: "Buen día,\n\nAdjuntamos el cierre semanal de stock en cámara #3.\n\nSaludos,\nDepósito",
+    body_html: "",
+    date_display: "23 nov",
+    timestamp: 1763890000,
+    unread: true,
+    starred: false,
+    phishing_alert: false,
+    phishing_reasons: [],
+    attachments: [
+      { filename: "Stock_Camara3.xlsx", content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", size_bytes: 184200, is_dangerous: false },
+    ],
+  },
+  {
+    uid: 105,
+    folder: "inbox",
+    labels: [],
+    from_name: "Administración",
+    from_email: "admin@putruele.com.ar",
+    to_email: "mrivarola@putruele.com.ar",
+    subject: "Comprobante transferencia proveedores #9042",
+    snippet: "Te paso el comprobante bancario del proveedor para archivo...",
+    body_text: "Hola,\n\nAdjunto comprobante #9042 para archivo.\n\nGracias.",
+    body_html: "",
+    date_display: "23 nov",
+    timestamp: 1763860000,
+    unread: false,
+    starred: false,
+    phishing_alert: false,
+    phishing_reasons: [],
+    attachments: [],
+  },
+  {
+    uid: 106,
+    folder: "inbox",
+    labels: ["Remitos cba"],
+    from_name: "Rocío Ferrari",
+    from_email: "rocioferrari1601@gmail.com",
+    to_email: "mrivarola@putruele.com.ar",
+    subject: "Cotización flete semanal Córdoba / Pilar",
+    snippet: "Buenas Matías, te confirmo tarifa vigente para la próxima semana...",
+    body_text: "Buenas Matías,\n\nTe confirmo la tarifa vigente para los viajes de esta semana.\n\nSaludos,\nRocío",
+    body_html: "",
+    date_display: "22 nov",
+    timestamp: 1763810000,
+    unread: true,
+    starred: true,
+    phishing_alert: false,
+    phishing_reasons: [],
+    attachments: [],
+  },
+  {
+    uid: 107,
+    folder: "inbox",
+    labels: [],
+    from_name: "Logística Norte",
+    from_email: "despacho@logisticanorte.com.ar",
+    to_email: "mrivarola@putruele.com.ar",
+    subject: "Hoja de ruta confirmada — Salida 05:30 hs",
+    snippet: "Unidad #14 asignada con chofer confirmado para carga en planta...",
+    body_text: "Estimados,\n\nConfirmamos unidad #14 para salida 05:30 hs.\n\nSaludos.",
+    body_html: "",
+    date_display: "22 nov",
+    timestamp: 1763780000,
+    unread: false,
+    starred: false,
+    phishing_alert: false,
+    phishing_reasons: [],
+    attachments: [],
+  },
+  {
+    uid: 108,
+    folder: "inbox",
+    labels: ["costos"],
+    from_name: "Francisco Putruele",
+    from_email: "francisco@putruele.com.ar",
+    to_email: "mrivarola@putruele.com.ar",
+    subject: "Re: Liquidación final Juanita y Rocky",
+    snippet: "Perfecto Mati, revisé los números y está todo ok para cerrar...",
+    body_text: "Perfecto Mati, revisé los números y está todo ok para cerrar hoy.\n\nAbrazo,\nFrancisco",
+    body_html: "",
+    date_display: "21 nov",
+    timestamp: 1763720000,
+    unread: false,
+    starred: true,
+    phishing_alert: false,
+    phishing_reasons: [],
+    attachments: [],
+  },
+  {
+    uid: 109,
+    folder: "inbox",
+    labels: [],
+    from_name: "Banco Galicia Empresas",
+    from_email: "avisos@galicia.com.ar",
+    to_email: "mrivarola@putruele.com.ar",
+    subject: "Resumen de movimientos cuenta corriente",
+    snippet: "Ya se encuentra disponible el resumen mensual en Office Banking...",
+    body_text: "Ya se encuentra disponible tu resumen mensual en Office Banking.",
+    body_html: "",
+    date_display: "20 nov",
+    timestamp: 1763640000,
+    unread: false,
+    starred: false,
+    phishing_alert: false,
+    phishing_reasons: [],
+    attachments: [],
+  },
+  {
+    uid: 110,
+    folder: "inbox",
+    labels: ["Allytech"],
+    from_name: "Facturación Allytech",
+    from_email: "facturacion@allytech.com",
+    to_email: "mrivarola@putruele.com.ar",
+    subject: "Factura servicio hosting y correo corporativo",
+    snippet: "Adjuntamos comprobante electrónico correspondiente al mes en curso...",
+    body_text: "Adjuntamos su factura electrónica mensual.\n\nSaludos,\nAllytech",
+    body_html: "",
+    date_display: "19 nov",
+    timestamp: 1763550000,
+    unread: true,
+    starred: false,
+    phishing_alert: false,
+    phishing_reasons: [],
+    attachments: [
+      { filename: "FC_Allytech_Nov.pdf", content_type: "application/pdf", size_bytes: 86400, is_dangerous: false },
+    ],
+  },
+  {
+    uid: 201,
+    folder: "sent",
+    labels: [],
+    from_name: "Matías Rivarola",
+    from_email: "mrivarola@putruele.com.ar",
+    to_email: "deposito@putruele.com.ar, francisco@putruele.com.ar",
+    subject: "MONTOS FINALES PENDIENTES DE LIQUIDAR JUANITA Y ROCKY",
+    snippet: "Adjunto cuadros actualizados con los pendientes de octubre y noviembre...",
+    body_text: "Adjunto cuadros actualizados con los pendientes de octubre y noviembre.",
+    body_html: "",
+    date_display: "24 nov",
+    timestamp: 1763990000,
+    unread: false,
+    starred: false,
+    phishing_alert: false,
+    phishing_reasons: [],
+    attachments: [],
+  },
+  {
+    uid: 202,
+    folder: "sent",
+    labels: [],
+    from_name: "Ventas Bodega",
+    from_email: "ventas@bodegaputruele.com",
+    to_email: "compras@distribuidora.com.ar",
+    subject: "Lista de precios actualizada — Diciembre",
+    snippet: "Enviamos lista vigente con bonificaciones por volumen...",
+    body_text: "Enviamos lista vigente con bonificaciones por volumen.",
+    body_html: "",
+    date_display: "23 nov",
+    timestamp: 1763880000,
+    unread: false,
+    starred: false,
+    phishing_alert: false,
+    phishing_reasons: [],
+    attachments: [],
+  },
+  {
+    uid: 301,
+    folder: "trash",
+    labels: [],
+    from_name: "Newsletter Ofertas",
+    from_email: "promo@ofertas-demo.com",
+    to_email: "mrivarola@putruele.com.ar",
+    subject: "Promoción especial de fin de semana",
+    snippet: "Aprovechá descuentos exclusivos por tiempo limitado...",
+    body_text: "Correo de prueba en Papelera.",
+    body_html: "",
+    date_display: "18 nov",
+    timestamp: 1763450000,
+    unread: false,
+    starred: false,
+    phishing_alert: false,
+    phishing_reasons: [],
+    attachments: [],
+  },
+  {
+    uid: 302,
+    folder: "trash",
+    labels: [],
+    from_name: "Notificaciones Automáticas",
+    from_email: "noreply@sistema-demo.com",
+    to_email: "mrivarola@putruele.com.ar",
+    subject: "Aviso de mantenimiento programado",
+    snippet: "El mantenimiento del domingo finalizó correctamente...",
+    body_text: "Correo de prueba en Papelera.",
+    body_html: "",
+    date_display: "17 nov",
+    timestamp: 1763360000,
+    unread: false,
+    starred: false,
+    phishing_alert: false,
+    phishing_reasons: [],
+    attachments: [],
+  },
 ];
 
 const DEMO_LABELS: LabelInfo[] = [
@@ -300,7 +546,7 @@ export default function App() {
     synced_labels: [],
   });
 
-  const [emails, setEmails] = useState<EmailRecord[]>(DEMO_EMAILS);
+  const [emails, setEmails] = useState<EmailRecord[]>(() => (isTauri() ? [] : DEMO_EMAILS));
   const [labels, setLabels] = useState<LabelInfo[]>(() => (isTauri() ? [] : DEMO_LABELS));
   const [contacts, setContacts] = useState<ContactInfo[]>([]);
   const [calendarEvents, setCalendarEvents] = useState<CalendarEventInfo[]>([]);
@@ -828,6 +1074,19 @@ export default function App() {
   }, [showAdvSearch]);
 
   const [showViewMenu, setShowViewMenu] = useState(false);
+  const [unreadStyle, setUnreadStyle] = useState<"haz" | "classic">(() => {
+    try {
+      const v = localStorage.getItem("pm_unread_style");
+      return v === "classic" ? "classic" : "haz";
+    } catch {
+      return "haz";
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("pm_unread_style", unreadStyle);
+    } catch {}
+  }, [unreadStyle]);
   const [searchTypingAnim, setSearchTypingAnim] = useState(false);
   const searchTypingTimerRef = useRef<number | null>(null);
   const [colOrder, setColOrder] = useState<("sender" | "subject" | "date")[]>(() => {
@@ -2814,6 +3073,110 @@ export default function App() {
     [filteredEmails, safePage]
   );
 
+  // Navegación por teclado en la lista de correos (↑ / ↓ + Enter / Esc)
+  const kbOpenTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (appTab !== "mail") return;
+      if (!currentLabel && currentFolder === "scheduled") return;
+      if (composeOpen || showSettings || showAdvSearch || showVacationModal || showHelp || previewAtt || showNotes) {
+        return;
+      }
+
+      if (e.key === "Escape") {
+        if (ctxMenu) {
+          setCtxMenu(null);
+          return;
+        }
+        if (hlPaletteUid !== null) {
+          setHlPaletteUid(null);
+          return;
+        }
+        if (readingFull) {
+          setReadingFull(false);
+          return;
+        }
+        return;
+      }
+
+      if (ctxMenu || hlPaletteUid !== null) return;
+      if (readingFull) return;
+
+      const activeEl = document.activeElement as HTMLElement | null;
+      const tag = (activeEl?.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || activeEl?.isContentEditable) {
+        return;
+      }
+
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        if (pagedEmails.length === 0) return;
+        e.preventDefault();
+        if (tag === "button" || tag === "a") activeEl?.blur();
+        const curIdx = selectedUid !== null ? pagedEmails.findIndex((m) => m.uid === selectedUid) : -1;
+        let nextIdx = 0;
+        if (curIdx === -1) {
+          nextIdx = e.key === "ArrowDown" ? 0 : pagedEmails.length - 1;
+        } else {
+          nextIdx =
+            e.key === "ArrowDown"
+              ? Math.min(pagedEmails.length - 1, curIdx + 1)
+              : Math.max(0, curIdx - 1);
+        }
+        const nextMail = pagedEmails[nextIdx];
+        if (!nextMail) return;
+        setSelectedUid(nextMail.uid);
+        requestAnimationFrame(() => {
+          const rowEl = document.querySelector(`[data-mail-uid="${nextMail.uid}"]`);
+          rowEl?.scrollIntoView({ block: "nearest" });
+        });
+        if (layoutMode !== "gmail") {
+          if (kbOpenTimerRef.current) window.clearTimeout(kbOpenTimerRef.current);
+          kbOpenTimerRef.current = window.setTimeout(() => {
+            handleOpenMail(nextMail, false);
+          }, 250);
+        }
+        return;
+      }
+
+      if (e.key === "Enter") {
+        if (tag === "button" || tag === "a") return;
+        if (selectedUid === null) return;
+        const target = pagedEmails.find((m) => m.uid === selectedUid);
+        if (!target) return;
+        e.preventDefault();
+        if (kbOpenTimerRef.current) window.clearTimeout(kbOpenTimerRef.current);
+        handleOpenMail(target, layoutMode === "gmail");
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (kbOpenTimerRef.current) {
+        window.clearTimeout(kbOpenTimerRef.current);
+        kbOpenTimerRef.current = null;
+      }
+    };
+  }, [
+    appTab,
+    currentFolder,
+    currentLabel,
+    composeOpen,
+    showSettings,
+    showAdvSearch,
+    showVacationModal,
+    showHelp,
+    previewAtt,
+    showNotes,
+    ctxMenu,
+    hlPaletteUid,
+    readingFull,
+    pagedEmails,
+    selectedUid,
+    layoutMode,
+  ]);
+
   const fullLoadedRef = useRef<Set<string>>(new Set());
 
   async function handleOpenMail(mail: EmailRecord, openFull = false) {
@@ -4307,7 +4670,7 @@ export default function App() {
             className={`relative flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition shadow-md ${
               showNotes
                 ? "bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 ring-2 ring-amber-300/60"
-                : ["outlook-blue", "agro-green", "warm-sand", "azul-ejecutivo"].includes(activeTheme)
+                : ["outlook-blue", "agro-green", "azul-ejecutivo"].includes(activeTheme)
                 ? "bg-amber-100 border border-amber-500/70 text-amber-900 hover:bg-amber-200"
                 : "bg-gradient-to-r from-amber-500/20 to-orange-500/20 border border-amber-400/50 text-amber-300 hover:from-amber-400/30 hover:to-orange-400/30 hover:border-amber-300"
             }`}
@@ -4510,7 +4873,9 @@ export default function App() {
                 title="Correo"
                 className={`py-1.5 px-2 rounded-lg font-semibold transition cursor-pointer flex items-center justify-center ${
                   appTab === "mail"
-                    ? "bg-[var(--primary)] text-[var(--primary-foreground)] shadow"
+                    ? activeTheme === "verde-bosque"
+                      ? "bg-[#10282e] text-[#22d3ee] border border-[#22d3ee]/45 shadow"
+                      : "bg-[var(--primary)] text-[var(--primary-foreground)] shadow"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 }`}
               >
@@ -4522,7 +4887,9 @@ export default function App() {
                 title="Chat"
                 className={`py-1.5 px-2 rounded-lg font-semibold transition flex items-center justify-center gap-1 cursor-pointer relative ${
                   appTab === "chat"
-                    ? "bg-emerald-600 text-white shadow"
+                    ? activeTheme === "verde-bosque"
+                      ? "bg-[#0d2d2a] text-[#34d399] border border-[#34d399]/45 shadow"
+                      : "bg-emerald-600 text-white shadow"
                     : chatUnreadCount > 0
                     ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/50 animate-pulse"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -4544,7 +4911,11 @@ export default function App() {
                   openNewCompose();
                 }}
                 title="Redactar nuevo correo"
-                className={`group flex-1 inline-flex items-center justify-center gap-2 ${sidebarCollapsed ? "px-2 py-2.5" : "px-4 py-2.5"} rounded-2xl bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold text-sm shadow-md cursor-pointer hover:brightness-110 active:scale-[0.98] transition`}
+                className={`group flex-1 inline-flex items-center justify-center gap-2 ${sidebarCollapsed ? "px-2 py-2.5" : "px-4 py-2.5"} rounded-2xl font-semibold text-sm shadow-md cursor-pointer hover:brightness-110 active:scale-[0.98] transition ${
+                  activeTheme === "verde-bosque"
+                    ? "bg-gradient-to-r from-[#0d2d2a] to-[#0e2a38] text-[#dcfff6] border border-[#22d3ee]/50"
+                    : "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                }`}
               >
                 <span className="relative inline-flex items-center">
                   <span className="anim-pencil inline-block">✏️</span>
@@ -4566,17 +4937,28 @@ export default function App() {
               { id: "spam", name: "Spam", icon: "🚫" },
               { id: "trash", name: "Papelera", icon: "🗑️" },
             ].map((f) => {
+              const trashTotal = unreadCounts["__trash_total"] ?? unreadCounts["trash"] ?? 0;
               const badgeCount =
                 f.id === "drafts"
                   ? localDrafts.length + (unreadCounts[f.id] || 0)
                   : f.id === "scheduled"
                   ? scheduledItems.length
+                  : f.id === "trash"
+                  ? trashTotal
                   : (unreadCounts[f.id] || 0);
               const isSpamFlare = f.id === "spam" && badgeCount > 0;
+              const isTrashCritical = f.id === "trash" && badgeCount >= 500;
+              const isTrashWarn = f.id === "trash" && badgeCount >= 300 && badgeCount < 500;
               return (
               <button
                 key={f.id}
-                title={badgeCount > 0 ? `${f.name} (${badgeCount})` : f.name}
+                title={
+                  isTrashCritical || isTrashWarn
+                    ? `Papelera con ${badgeCount} correos acumulados — conviene vaciarla`
+                    : badgeCount > 0
+                    ? `${f.name} (${badgeCount})`
+                    : f.name
+                }
                 onClick={() => {
                   setCurrentFolder(f.id);
                   setCurrentLabel(null);
@@ -4603,13 +4985,25 @@ export default function App() {
                     handleMoveToLabel(uid, f.id);
                   }
                 }}
-                className={`relative w-full flex items-center ${sidebarCollapsed ? "justify-center px-2 py-2" : "gap-3 px-4 py-2"} rounded-full transition ${
+                className={`relative w-full flex items-center ${sidebarCollapsed ? "justify-center px-2 py-2 rounded-full" : activeTheme === "verde-bosque" ? "gap-3 px-4 py-2 rounded-lg" : "gap-3 px-4 py-2 rounded-full"} transition ${
                   !currentLabel && currentFolder === f.id
                     ? isSpamFlare
                       ? "bg-red-500/20 text-red-400 font-semibold border border-red-500/40"
+                      : isTrashCritical
+                      ? "bg-red-500/15 text-red-300 font-semibold border border-red-500/35"
+                      : isTrashWarn
+                      ? "bg-amber-500/15 text-amber-300 font-semibold border border-amber-500/35"
+                      : activeTheme === "verde-bosque"
+                      ? sidebarCollapsed
+                        ? "bg-[#10282e]/90 text-white font-semibold border border-[#22d3ee]/50"
+                        : "bg-[#10282e]/85 text-white font-semibold border-l-2 border-[#22d3ee]"
                       : "bg-[var(--primary)]/20 font-semibold"
                     : isSpamFlare
                     ? "bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/30 font-semibold"
+                    : isTrashCritical
+                    ? "bg-red-500/10 text-red-300 hover:bg-red-500/15 border border-red-500/25 font-medium"
+                    : isTrashWarn
+                    ? "bg-amber-500/10 text-amber-300 hover:bg-amber-500/15 border border-amber-500/25 font-medium"
                     : "hover:bg-[var(--secondary)] text-[var(--muted-foreground)]"
                 }`}
               >
@@ -4623,13 +5017,32 @@ export default function App() {
                         <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.9)]" />
                       </span>
                     )}
+                    {(isTrashWarn || isTrashCritical) && (
+                      <span
+                        className="relative flex h-2 w-2 shrink-0"
+                        title={`Papelera con ${badgeCount} correos acumulados`}
+                      >
+                        <span
+                          className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
+                            isTrashCritical ? "bg-red-400" : "bg-amber-400"
+                          }`}
+                        />
+                        <span
+                          className={`relative inline-flex rounded-full h-2 w-2 ${
+                            isTrashCritical ? "bg-red-500" : "bg-amber-400"
+                          }`}
+                        />
+                      </span>
+                    )}
                   </span>
                 )}
                 {badgeCount > 0 && (
                   <span
                     className={`${sidebarCollapsed ? "absolute -top-0.5 right-1 text-[9px] px-1 py-0" : "ml-auto text-[11px] px-1.5 py-0.5"} font-bold rounded-full ${
-                      isSpamFlare
-                        ? "bg-red-500 text-white shadow-sm animate-pulse"
+                      isSpamFlare || isTrashCritical
+                        ? "bg-red-500 text-white shadow-sm"
+                        : isTrashWarn
+                        ? "bg-amber-500 text-black shadow-sm"
                         : "bg-[var(--primary)]/20 text-[var(--primary)]"
                     }`}
                   >
@@ -5435,14 +5848,115 @@ export default function App() {
                     <div className="text-[var(--muted-foreground)] mb-1">Colores:</div>
                     <div className="grid grid-cols-3 gap-1">
                       {Object.keys(COLOR_THEMES).map((k) => (
-                        <button key={k} onClick={() => applyTheme(k)} className={`py-1 px-1 rounded border border-[var(--border)] truncate ${activeTheme === k ? "border-[var(--primary)]" : ""}`}>{k.split("-")[1]}</button>
+                        <button
+                          key={k}
+                          onClick={() => applyTheme(k)}
+                          className={`py-1 px-1.5 rounded border flex items-center gap-1.5 truncate cursor-pointer ${
+                            activeTheme === k
+                              ? "border-[var(--primary)] bg-[var(--primary)]/15 font-semibold"
+                              : "border-[var(--border)] hover:bg-[var(--secondary)]"
+                          }`}
+                        >
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0 border border-white/25"
+                            style={{ background: COLOR_THEMES[k]["--primary"] }}
+                          />
+                          <span className="truncate">{THEME_LABELS[k] || k.split("-")[1]}</span>
+                        </button>
                       ))}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[var(--muted-foreground)] mb-1">No leídos:</div>
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setUnreadStyle("haz")}
+                        className={`py-1 px-1.5 rounded border text-center cursor-pointer transition ${
+                          unreadStyle === "haz"
+                            ? "border-[var(--primary)] bg-[var(--primary)]/20 font-semibold"
+                            : "border-[var(--border)] hover:bg-[var(--secondary)]"
+                        }`}
+                      >
+                        ✨ Haz de luz
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setUnreadStyle("classic")}
+                        className={`py-1 px-1.5 rounded border text-center cursor-pointer transition ${
+                          unreadStyle === "classic"
+                            ? "border-[var(--primary)] bg-[var(--primary)]/20 font-semibold"
+                            : "border-[var(--border)] hover:bg-[var(--secondary)]"
+                        }`}
+                      >
+                        Clásico
+                      </button>
                     </div>
                   </div>
                 </div>
               )}
             </div>
           </div>
+
+          {/* Non-overlapping Papelera Banner (shrink-0 in normal flex flow) */}
+          {!currentLabel && currentFolder === "trash" && emails.length > 0 && (
+            <div
+              className={`shrink-0 px-4 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs ${
+                emails.length >= 500
+                  ? "bg-red-500/15 border-red-500/35 text-red-200"
+                  : emails.length >= 300
+                  ? "bg-amber-500/15 border-amber-500/35 text-amber-200"
+                  : "bg-[var(--card)] border-[var(--border)] text-[var(--muted-foreground)]"
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span>🗑️</span>
+                <span className="truncate">
+                  {emails.length >= 300
+                    ? `Tenés ${emails.length} correos acumulados en la Papelera. Conviene vaciarla para mantener tu cuenta limpia.`
+                    : `Hay ${emails.length} correos en la Papelera.`}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  const uids = emails.map((x) => x.uid);
+                  if (uids.length === 0) return;
+                  const msg = `¿Vaciar la Papelera y eliminar definitivamente estos ${uids.length} correos?\n\nEsta acción no se puede deshacer.`;
+                  const ok = isTauri()
+                    ? await confirmDialog(msg, {
+                        title: "Vaciar Papelera",
+                        kind: "warning",
+                        okLabel: "Vaciar Papelera",
+                        cancelLabel: "Cancelar",
+                      })
+                    : window.confirm(msg);
+                  if (!ok) return;
+                  setEmails([]);
+                  setSelectedUids([]);
+                  setSelectedUid(null);
+                  setReadingFull(false);
+                  if (isTauri()) {
+                    setProgressTask({ label: `Vaciando Papelera (${uids.length} correos)...`, pct: 55 });
+                    try {
+                      await deleteEmailsBatch("trash", uids);
+                      getUnreadCounts().then(setUnreadCounts).catch(() => {});
+                      notify(`✓ Papelera vaciada (${uids.length} correos eliminados)`);
+                    } catch (e: any) {
+                      notify(`Error vaciando Papelera: ${e}`);
+                    } finally {
+                      setTimeout(() => setProgressTask(null), 800);
+                    }
+                  } else {
+                    notify("✓ Papelera vaciada");
+                  }
+                }}
+                className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white font-semibold text-xs cursor-pointer shrink-0 transition"
+              >
+                🧹 Vaciar Papelera
+              </button>
+            </div>
+          )}
 
           {/* List + Reading Pane */}
           <div
@@ -5602,7 +6116,7 @@ export default function App() {
                 {pagedEmails.map((m, idx) => {
                   const hlColor = importantColors[m.uid];
                   const isImp = Boolean(hlColor);
-                  const isLight = activeTheme.includes("light");
+                  const isLight = ["outlook-blue", "agro-green", "azul-ejecutivo"].includes(activeTheme);
                   const hlHexMap: Record<HighlightColor, string> = {
                     orange: isLight ? "#ea580c" : "#fb923c",
                     yellow: isLight ? "#ca8a04" : "#facc15",
@@ -5635,6 +6149,7 @@ export default function App() {
                       </div>
                     )}
                   <div
+                    data-mail-uid={m.uid}
                     draggable
                     onDragStart={(e) => e.dataTransfer.setData("text/plain", String(m.uid))}
                     onContextMenu={(e) => {
@@ -5644,24 +6159,39 @@ export default function App() {
                     }}
                     onClick={() => handleOpenMail(m, layoutMode === "gmail")}
                     onDoubleClick={() => handleOpenMail(m, true)}
-                    style={
-                      hlColor
+                    style={{
+                      ...(hlColor
                         ? {
-                            background: `linear-gradient(90deg, ${hlBgMap[hlColor]} 0%, transparent 85%)`,
+                            backgroundImage: `linear-gradient(90deg, ${hlBgMap[hlColor]} 0%, transparent 85%)`,
                             borderLeft: `3px solid ${hlHex}`,
                           }
                         : m.unread
+                        ? unreadStyle === "haz"
+                          ? {
+                              backgroundImage: isLight
+                                ? "linear-gradient(90deg, rgba(15,108,189,0.13) 0%, rgba(15,108,189,0.04) 45%, transparent 100%)"
+                                : "linear-gradient(90deg, rgba(255,255,255,0.15) 0%, rgba(255,255,255,0.05) 45%, rgba(255,255,255,0.01) 100%)",
+                              boxShadow: isLight
+                                ? "inset 3px 0 0 #0f6cbd, inset 8px 0 14px -8px rgba(15,108,189,0.35)"
+                                : "inset 3px 0 0 rgba(255,255,255,0.92), inset 10px 0 18px -10px rgba(255,255,255,0.45)",
+                            }
+                          : {
+                              backgroundImage: isLight
+                                ? "linear-gradient(90deg, rgba(2,132,199,0.14) 0%, rgba(2,132,199,0.03) 85%)"
+                                : "linear-gradient(90deg, rgba(34,211,238,0.20) 0%, rgba(34,211,238,0.04) 85%)",
+                              borderLeft: `3px solid ${isLight ? "#0284c7" : "#22d3ee"}`,
+                              boxShadow: isLight ? undefined : "inset 3px 0 12px rgba(34,211,238,0.20)",
+                            }
+                        : {}),
+                      ...(m.uid === selectedUid
                         ? {
-                            background: isLight
-                              ? "linear-gradient(90deg, rgba(2,132,199,0.14) 0%, rgba(2,132,199,0.03) 85%)"
-                              : "linear-gradient(90deg, rgba(34,211,238,0.20) 0%, rgba(34,211,238,0.04) 85%)",
-                            borderLeft: `3px solid ${isLight ? "#0284c7" : "#22d3ee"}`,
-                            boxShadow: isLight ? undefined : "inset 3px 0 12px rgba(34,211,238,0.20)",
+                            outline: "2px solid var(--primary)",
+                            outlineOffset: "-2px",
                           }
-                        : undefined
-                    }
-                    className={`px-3 ${densityCls} cursor-pointer hover:bg-[var(--secondary)]/60 flex items-center gap-2.5 ${
-                      m.uid === selectedUid ? "ring-1 ring-inset ring-[var(--primary)]/40 bg-[var(--primary)]/10" : ""
+                        : {}),
+                    }}
+                    className={`scroll-mt-9 px-3 ${densityCls} cursor-pointer hover:bg-[var(--secondary)]/60 flex items-center gap-2.5 ${
+                      m.uid === selectedUid ? "bg-[var(--primary)]/12" : ""
                     }`}
                   >
                     <div className="w-[114px] shrink-0 flex items-center gap-2">
@@ -5752,8 +6282,19 @@ export default function App() {
                       <span
                         className="w-2 h-2 rounded-full shrink-0"
                         style={{
-                          background: activeTheme.includes("light") ? "#0284c7" : "#22d3ee",
-                          boxShadow: activeTheme.includes("light") ? undefined : "0 0 6px #22d3ee",
+                          background:
+                            unreadStyle === "haz"
+                              ? isLight
+                                ? "#0f6cbd"
+                                : "#ffffff"
+                              : isLight
+                              ? "#0284c7"
+                              : "#22d3ee",
+                          boxShadow: isLight
+                            ? undefined
+                            : unreadStyle === "haz"
+                            ? "0 0 6px rgba(255,255,255,0.65)"
+                            : "0 0 6px #22d3ee",
                         }}
                       />
                     ) : (
@@ -7689,6 +8230,32 @@ export default function App() {
                           Cuenta salida #{idx + 2}{acc.label ? ` • ${acc.label}` : ""}
                         </span>
                         <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfig({
+                                ...config,
+                                extra_smtp_accounts: (config.extra_smtp_accounts || []).map((x) =>
+                                  x.id === acc.id
+                                    ? {
+                                        ...x,
+                                        label: x.label || "Gmail",
+                                        smtp_host: "smtp.gmail.com",
+                                        smtp_port: 465,
+                                      }
+                                    : x
+                                ),
+                              });
+                              setExtraSmtpTestMsg((p) => ({
+                                ...p,
+                                [acc.id]: "💡 Cargado smtp.gmail.com (465). Pegá tu clave de aplicación de 16 letras en Contraseña SMTP.",
+                              }));
+                            }}
+                            className="px-2 py-0.5 rounded bg-[var(--secondary)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] text-[10px] font-semibold cursor-pointer"
+                            title="Completar datos de Gmail (smtp.gmail.com:465)"
+                          >
+                            ⚡ Usar Gmail
+                          </button>
                           <button
                             type="button"
                             onClick={async () => {
