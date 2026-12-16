@@ -103,7 +103,7 @@ import { CasioCalculator } from "./components/CasioCalculator";
 import { SplashConstellationCanvas, HeaderSyncFlowCanvas } from "./components/AmbientAnimations";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.51";
+const APP_VERSION = "0.1.52";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -1416,8 +1416,23 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (composeEditorRef.current) {
-      composeEditorRef.current.innerHTML = composeBodyHtml;
+    const ed = composeEditorRef.current;
+    if (ed) {
+      ed.innerHTML = composeBodyHtml;
+      const head = ed.querySelector('[data-reply-head="1"]');
+      if (head) {
+        requestAnimationFrame(() => {
+          try {
+            ed.focus();
+            const range = document.createRange();
+            range.setStart(head, 0);
+            range.collapse(true);
+            const sel = window.getSelection();
+            sel?.removeAllRanges();
+            sel?.addRange(range);
+          } catch {}
+        });
+      }
     }
   }, [composeSeed]);
   const [composeFiles, setComposeFiles] = useState<{ filename: string; content_base64: string; content_type: string; size: number }[]>([]);
@@ -1531,7 +1546,9 @@ export default function App() {
     const sigHtml = getSignatureHtmlById(sigId);
     if (bodyHtmlOverride !== undefined) {
       setComposeBodyHtml(
-        sigHtml ? `<br><br>${sigHtml}<br><br>${bodyHtmlOverride}` : `<br><br>${bodyHtmlOverride}`
+        sigHtml
+          ? `<div data-reply-head="1"><br></div>${sigHtml}<br><br>${bodyHtmlOverride}`
+          : `<div data-reply-head="1"><br></div><br>${bodyHtmlOverride}`
       );
     } else {
       const initialHtml = body ? textToBasicHtml(body) : "";
@@ -3541,6 +3558,33 @@ export default function App() {
     notify("✓ Movido a Recibidos y remitente agregado a lista blanca");
   }
 
+  function buildReplyQuotedHtml(mail: EmailRecord): string {
+    const esc = (s: string) =>
+      (s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const dateTxt = formatLocalDateTime(mail.timestamp, mail.date_display || "", true);
+    const senderName = mail.from_name ? `<strong>${esc(mail.from_name)}</strong>` : "";
+    const senderEmail = mail.from_email ? `&lt;${esc(mail.from_email)}&gt;` : "";
+    const who = [senderName, senderEmail].filter(Boolean).join(" ") || "el remitente";
+    const innerHtml = mail.body_html
+      ? sanitizeEmailHtml(mail.body_html)
+      : textToBasicHtml(mail.body_text || mail.snippet || "");
+    return [
+      `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed rgba(148,163,184,0.35);font-size:12px;opacity:0.85;">`,
+      `El ${esc(dateTxt)}, ${who} escribió:`,
+      `</div>`,
+      `<blockquote style="margin:6px 0 0 2px;padding-left:12px;border-left:3px solid #0f6cbd;color:inherit;opacity:0.88;">`,
+      innerHtml,
+      `</blockquote>`,
+    ].join("");
+  }
+
+  function handleReply(mail: EmailRecord) {
+    const subj = /^re:/i.test(mail.subject.trim()) ? mail.subject : `Re: ${mail.subject}`;
+    const quoteText = `\n\n--- El ${mail.date_display}, ${mail.from_name || mail.from_email} escribió: ---\n${mail.body_text || mail.snippet || ""}`;
+    const quoteHtml = buildReplyQuotedHtml(mail);
+    openNewCompose(mail.from_email, subj, quoteText, quoteHtml);
+  }
+
   function handleReplyAll(mail: EmailRecord) {
     const myEmails = new Set(
       [config.gmail_email, config.smtp_email].map((x) => (x || "").trim().toLowerCase()).filter(Boolean)
@@ -3581,9 +3625,10 @@ export default function App() {
       others.push(entry);
     }
 
-    const subj = mail.subject.toLowerCase().startsWith("re:") ? mail.subject : `Re: ${mail.subject}`;
+    const subj = /^re:/i.test(mail.subject.trim()) ? mail.subject : `Re: ${mail.subject}`;
     const quote = `\n\n--- El ${mail.date_display}, ${mail.from_name || mail.from_email} escribió: ---\n${mail.body_text || mail.snippet || ""}`;
-    openNewCompose(fromEmail, subj, quote);
+    const quoteHtml = buildReplyQuotedHtml(mail);
+    openNewCompose(fromEmail, subj, quote, quoteHtml);
     setComposeIsReplyAll(true);
     if (others.length > 0) {
       setComposeCc(others.join("; "));
@@ -5943,7 +5988,7 @@ export default function App() {
                     >
                       📩 No leído
                     </button>
-                    <button onClick={() => openNewCompose(selectedMail.from_email, "Re: " + selectedMail.subject)} className="px-2 py-1 rounded hover:bg-[var(--secondary)]" title="Responder">↩️ Responder</button>
+                    <button onClick={() => handleReply(selectedMail)} className="px-2 py-1 rounded hover:bg-[var(--secondary)]" title="Responder">↩️ Responder</button>
                     <button onClick={() => handleReplyAll(selectedMail)} className="px-2 py-1 rounded hover:bg-[var(--secondary)]" title="Responder a todos">↩️👥 A todos</button>
                     <button onClick={() => handleForward(selectedMail)} className="px-2 py-1 rounded hover:bg-[var(--secondary)]" title="Reenviar">↪️ Reenviar</button>
                     <button onClick={() => handleForwardAsAttachment(selectedMail)} className="px-2 py-1 rounded hover:bg-[var(--secondary)]" title="Reenviar como adjunto">📎 Reenviar como adjunto</button>
@@ -6918,7 +6963,7 @@ export default function App() {
                         📩 No leído
                       </button>
                       <button
-                        onClick={() => openNewCompose(selectedMail.from_email, "Re: " + selectedMail.subject)}
+                        onClick={() => handleReply(selectedMail)}
                         className="px-2.5 py-1 rounded border border-[var(--border)] hover:border-[var(--primary)] hover:bg-[var(--secondary)] text-xs transition"
                         title="Responder"
                       >
