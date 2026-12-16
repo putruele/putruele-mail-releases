@@ -103,7 +103,7 @@ import { CasioCalculator } from "./components/CasioCalculator";
 import { SplashConstellationCanvas, HeaderSyncFlowCanvas } from "./components/AmbientAnimations";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.50";
+const APP_VERSION = "0.1.51";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -4542,16 +4542,16 @@ export default function App() {
                     </span>
                   )}
                 </div>
-                <div className="leading-tight">
+                <div className="leading-tight min-w-0">
                   <div className="text-sm font-semibold flex items-center gap-1.5">
-                    <span>{companyName}</span>
+                    <span className="truncate">{companyName}</span>
                     {isWorking && (
-                      <span className="text-[10px] font-medium px-1.5 py-0.2 rounded-full bg-purple-500/15 text-purple-400 animate-pulse">
+                      <span className="hidden 2xl:inline text-[10px] font-medium px-1.5 py-0.2 rounded-full bg-purple-500/15 text-purple-400 animate-pulse">
                         Sincronizando
                       </span>
                     )}
                   </div>
-                  <div className="text-xs text-[var(--muted-foreground)]">{config.smtp_email || "Configurar SMTP"}</div>
+                  <div className="text-xs text-[var(--muted-foreground)] max-w-[140px] 2xl:max-w-none truncate">{config.smtp_email || "Configurar SMTP"}</div>
                 </div>
               </div>
             );
@@ -4559,9 +4559,9 @@ export default function App() {
         </div>
 
         {/* Search Bar */}
-        <div ref={searchContainerRef} className="flex-1 max-w-2xl relative z-[1]">
-          <div className={`flex items-center bg-[var(--card)] border rounded-full px-3.5 py-2 transition ${showAdvSearch || hasActiveAdvFilters ? "border-[var(--primary)] ring-1 ring-[var(--primary)]/30" : "border-[var(--border)]"}`}>
-            <span className={`text-[var(--muted-foreground)] mr-2.5 text-sm inline-block transition-transform ${searchTypingAnim ? "anim-mag-pulse text-[var(--primary)]" : ""}`}>🔍</span>
+        <div ref={searchContainerRef} className="flex-1 min-w-[180px] max-w-2xl relative z-[1]">
+          <div className={`flex items-center bg-[var(--card)] border rounded-full px-3 py-1.5 2xl:px-3.5 2xl:py-2 transition ${showAdvSearch || hasActiveAdvFilters ? "border-[var(--primary)] ring-1 ring-[var(--primary)]/30" : "border-[var(--border)]"}`}>
+            <span className={`text-[var(--muted-foreground)] mr-2 text-sm inline-block transition-transform ${searchTypingAnim ? "anim-mag-pulse text-[var(--primary)]" : ""}`}>🔍</span>
             <input
               type="text"
               value={searchQuery}
@@ -4580,7 +4580,7 @@ export default function App() {
                 if (e.key === "Enter") setShowAdvSearch(false);
               }}
               placeholder="Buscar correo"
-              className="w-full bg-transparent text-sm focus:outline-none"
+              className="min-w-0 flex-1 bg-transparent text-sm focus:outline-none"
             />
             {(searchQuery || hasActiveAdvFilters) && (
               <button
@@ -4596,7 +4596,7 @@ export default function App() {
               </button>
             )}
             <label
-              className={`flex items-center gap-1 text-[11px] px-2 py-0.5 mr-1.5 rounded-full border cursor-pointer select-none whitespace-nowrap transition ${
+              className={`flex items-center gap-1 text-[11px] px-2 py-0.5 mr-1 rounded-full border cursor-pointer select-none whitespace-nowrap transition ${
                 searchInAttachments
                   ? "border-[var(--primary)] bg-[var(--primary)]/15 text-[var(--primary)] font-semibold"
                   : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -4609,13 +4609,15 @@ export default function App() {
                 onChange={(e) => setSearchInAttachments(e.target.checked)}
                 className="accent-[var(--primary)] w-3 h-3"
               />
-              <span>📎 En adjuntos{searchingAttachments ? "..." : ""}</span>
+              <span>
+                📎 <span className="hidden 2xl:inline">En adjuntos</span><span className="2xl:hidden">Adj.</span>{searchingAttachments ? "..." : ""}
+              </span>
             </label>
             <button
               type="button"
               disabled={searchingServer}
               onClick={handleSearchServer}
-              className={`flex items-center gap-1 text-[11px] px-2.5 py-0.5 mr-1.5 rounded-full border whitespace-nowrap transition cursor-pointer ${
+              className={`flex items-center gap-1 text-[11px] px-2 py-0.5 mr-1 rounded-full border whitespace-nowrap transition cursor-pointer ${
                 searchingServer
                   ? "border-emerald-400 bg-emerald-500/20 text-emerald-400 font-semibold animate-pulse"
                   : "border-emerald-500/45 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-500 dark:text-emerald-400 font-semibold"
@@ -4623,7 +4625,14 @@ export default function App() {
               title="Busca en correos viejos (todos los años) directo en Gmail, incluyendo contenido de Excel, PDF y Word"
             >
               <span>🌐</span>
-              <span>{searchingServer ? "Buscando..." : "Mails viejos"}</span>
+              <span>
+                {searchingServer ? "..." : (
+                  <>
+                    <span className="hidden 2xl:inline">Mails viejos</span>
+                    <span className="2xl:hidden">Viejos</span>
+                  </>
+                )}
+              </span>
             </button>
             <button
               onClick={() => setShowAdvSearch((v) => !v)}
@@ -4916,16 +4925,17 @@ export default function App() {
             title="Configurar respuesta automática / Fuera de oficina (funciona con la PC apagada)"
           >
             <span>🏖️</span>
-            <span className="hidden xl:inline">Fuera de oficina</span>
+            <span className="hidden 2xl:inline">Fuera de oficina</span>
           </button>
 
           <button
             onClick={() => { setSettingsTab("smtp"); setShowSettings(true); }}
-            className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--card)] border border-[var(--border)] text-xs"
+            className="hidden sm:flex items-center gap-2 px-2.5 2xl:px-3 py-1.5 rounded-full bg-[var(--card)] border border-[var(--border)] text-xs"
+            title={`Cuenta ${config.gmail_email ? "activa" : "sin configurar"} • ${config.smtp_host}`}
           >
             <span className={`w-2.5 h-2.5 rounded-full ${config.gmail_email ? "bg-[var(--success)]" : "bg-[var(--warning)]"}`} />
             <span>{config.gmail_email ? "Activo" : "Sin configurar"}</span>
-            <span className="text-[var(--muted-foreground)]">• {config.smtp_host}</span>
+            <span className="hidden 2xl:inline text-[var(--muted-foreground)]">• {config.smtp_host}</span>
           </button>
           <button
             onClick={() => {
@@ -4957,7 +4967,7 @@ export default function App() {
           <button
             onClick={() => setShowNotes((v) => !v)}
             title="Abrir Sticky Notes (anotaciones rápidas)"
-            className={`relative flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition shadow-md ${
+            className={`relative flex items-center gap-1.5 px-2.5 2xl:px-3 py-1.5 rounded-full text-xs font-bold transition shadow-md ${
               showNotes
                 ? "bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 ring-2 ring-amber-300/60"
                 : ["outlook-blue", "azul-ejecutivo"].includes(activeTheme)
@@ -4966,7 +4976,7 @@ export default function App() {
             }`}
           >
             <StickyIcon className="w-3.5 h-3.5" />
-            <span>Notas</span>
+            <span className="hidden xl:inline">Notas</span>
             {stickyNotes.length > 0 && (
               <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${showNotes ? "bg-slate-950/20 text-slate-950" : "bg-amber-400 text-slate-950"}`}>
                 {stickyNotes.length}
@@ -4977,16 +4987,19 @@ export default function App() {
             type="button"
             onClick={() => setShowHelp(true)}
             title="Manual de Ayuda completo de Putruele Mail"
-            className="flex items-center gap-1 px-3 py-1.5 rounded-full border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-xs font-semibold transition cursor-pointer"
+            className="flex items-center gap-1 px-2.5 2xl:px-3 py-1.5 rounded-full border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-xs font-semibold transition cursor-pointer"
           >
             <span>❓</span>
-            <span className="hidden sm:inline">Ayuda</span>
+            <span className="hidden 2xl:inline">Ayuda</span>
           </button>
           <button
             onClick={() => setShowSettings(true)}
-            className="px-3 py-1.5 rounded-full border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-xs font-medium"
+            title="Configurar cuenta, SMTP y preferencias"
+            className="flex items-center gap-1 px-2.5 2xl:px-3 py-1.5 rounded-full border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-xs font-medium cursor-pointer"
           >
-            Configurar
+            <span>⚙️</span>
+            <span className="hidden 2xl:inline">Configurar</span>
+            <span className="2xl:hidden">Config</span>
           </button>
           <div ref={avatarMenuRef} className="relative">
             <button
@@ -7610,10 +7623,10 @@ export default function App() {
             }
           }}
           style={
-            composeMax
-              ? { inset: 24 }
-              : composeMin
+            composeMin
               ? { right: 16, bottom: 0, width: 270 }
+              : composeMax
+              ? { inset: 24 }
               : { left: composeRect.x, top: composeRect.y, width: composeRect.w, height: composeRect.h }
           }
           className={`fixed z-50 flex flex-col bg-[var(--card)] border border-[var(--border)] shadow-2xl overflow-hidden ${
@@ -7628,7 +7641,21 @@ export default function App() {
             <span className="text-sm font-semibold truncate">{composeSubject || "Mensaje nuevo"}</span>
             <div className="flex gap-2 text-xs">
               <button onClick={(e) => { e.stopPropagation(); setComposeMin(!composeMin); }} className="px-1.5 py-0.5 rounded hover:bg-[var(--secondary)]" title="Minimizar">_</button>
-              <button onClick={(e) => { e.stopPropagation(); setComposeMax(!composeMax); setComposeMin(false); }} className="px-1.5 py-0.5 rounded hover:bg-[var(--secondary)]" title="Maximizar / Restaurar">⤢</button>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (composeMin) {
+                    setComposeMin(false);
+                    setComposeMax(true);
+                  } else {
+                    setComposeMax(!composeMax);
+                  }
+                }}
+                className="px-1.5 py-0.5 rounded hover:bg-[var(--secondary)]"
+                title="Maximizar / Restaurar"
+              >
+                ⤢
+              </button>
               <button onClick={(e) => { e.stopPropagation(); setComposeOpen(false); }} className="px-1.5 py-0.5 rounded hover:bg-red-500/20" title="Cerrar">✕</button>
             </div>
           </div>
@@ -8072,8 +8099,46 @@ export default function App() {
                 {composeFiles.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
                     {composeFiles.map((f, i) => (
-                      <span key={i} className="px-2 py-1 rounded-full bg-[var(--background)] border border-[var(--border)] text-xs">
-                        📎 {f.filename} <button onClick={() => setComposeFiles((prev) => prev.filter((_, idx) => idx !== i))}>✕</button>
+                      <span
+                        key={i}
+                        title="Doble clic para abrir el adjunto"
+                        onDoubleClick={() => {
+                          if (!f.content_base64) {
+                            notify("El adjunto está vacío o no tiene contenido disponible");
+                            return;
+                          }
+                          if (isTauri()) {
+                            openAttachmentWithOs(f.filename, f.content_base64).catch((e) =>
+                              notify(`Error abriendo "${f.filename}": ${e}`)
+                            );
+                          } else {
+                            try {
+                              const bin = atob(f.content_base64);
+                              const arr = new Uint8Array(bin.length);
+                              for (let idx = 0; idx < bin.length; idx++) arr[idx] = bin.charCodeAt(idx);
+                              const blob = new Blob([arr], { type: f.content_type || "application/octet-stream" });
+                              const url = URL.createObjectURL(blob);
+                              window.open(url, "_blank");
+                            } catch {
+                              notify("No se pudo abrir el adjunto en el navegador");
+                            }
+                          }
+                        }}
+                        className="px-2 py-1 rounded-full bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)] text-xs cursor-pointer select-none inline-flex items-center gap-1 transition"
+                      >
+                        <span>📎 {f.filename}</span>
+                        <button
+                          type="button"
+                          onDoubleClick={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setComposeFiles((prev) => prev.filter((_, idx) => idx !== i));
+                          }}
+                          className="hover:text-red-400 cursor-pointer ml-0.5"
+                          title="Quitar adjunto"
+                        >
+                          ✕
+                        </button>
                       </span>
                     ))}
                   </div>

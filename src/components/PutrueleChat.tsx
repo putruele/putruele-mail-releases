@@ -83,6 +83,10 @@ CREATE POLICY "auth_read_channels" ON chat_channels FOR SELECT TO authenticated
   USING (NOT is_dm OR cardinality(participants) = 0 OR lower(auth.jwt()->>'email') = ANY(participants));
 CREATE POLICY "auth_insert_channels" ON chat_channels FOR INSERT TO authenticated
   WITH CHECK (lower(auth.jwt()->>'email') = ANY(participants) OR cardinality(participants) = 0);
+DROP POLICY IF EXISTS "auth_update_channels" ON chat_channels;
+CREATE POLICY "auth_update_channels" ON chat_channels FOR UPDATE TO authenticated
+  USING (NOT is_dm AND (cardinality(participants) = 0 OR lower(auth.jwt()->>'email') = ANY(participants)))
+  WITH CHECK (NOT is_dm AND (cardinality(participants) = 0 OR lower(auth.jwt()->>'email') = ANY(participants)));
 
 CREATE POLICY "auth_read_my_messages" ON chat_messages FOR SELECT TO authenticated
   USING (
@@ -710,13 +714,19 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
     const clean = newChannelName.trim();
     if (!clean) return;
     const id = clean.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || `canal-${Date.now()}`;
+    const already = channels.find(
+      (c) => !c.is_dm && (c.id === id || c.name.trim().toLowerCase() === clean.toLowerCase())
+    );
+    if (already) {
+      onNotify(`Ya existe un grupo llamado "${already.name}"`);
+      return;
+    }
     const participants = newChannelPrivate
       ? Array.from(new Set([myEmail, ...newChannelMembers.map((e) => e.toLowerCase())]))
       : [];
     try {
-      await supaFetch("chat_channels?on_conflict=id", {
+      await supaFetch("chat_channels", {
         method: "POST",
-        headers: { Prefer: "resolution=merge-duplicates" },
         body: JSON.stringify({ id, name: clean, is_dm: false, participants }),
       });
       setChannels((prev) => (prev.some((c) => c.id === id) ? prev : [...prev, { id, name: clean, is_dm: false, participants }]));
@@ -726,7 +736,12 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
       setNewChannelMembers([]);
       setShowNewChannel(false);
     } catch (e: any) {
-      onNotify(`Error creando canal: ${e?.message || e}`);
+      const msg = String(e?.message || e || "");
+      if (msg.includes("23505") || msg.toLowerCase().includes("duplicate") || msg.includes("409")) {
+        onNotify(`Ya existe un grupo con ese nombre ("${clean}")`);
+      } else {
+        onNotify(`Error creando canal: ${msg}`);
+      }
     }
   }
 
