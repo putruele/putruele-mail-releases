@@ -100,9 +100,10 @@ import { SignatureSettings } from "./components/SignatureSettings";
 import { MailRulesSettings } from "./components/MailRulesSettings";
 import { StickyNotesDrawer } from "./components/StickyNotesDrawer";
 import { CasioCalculator } from "./components/CasioCalculator";
+import { SplashConstellationCanvas, HeaderSyncFlowCanvas } from "./components/AmbientAnimations";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.49";
+const APP_VERSION = "0.1.50";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -1099,6 +1100,19 @@ export default function App() {
       localStorage.setItem("pm_unread_style", unreadStyle);
     } catch {}
   }, [unreadStyle]);
+
+  const [headerFlowEnabled, setHeaderFlowEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("pm_header_flow") !== "0";
+    } catch {
+      return true;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("pm_header_flow", headerFlowEnabled ? "1" : "0");
+    } catch {}
+  }, [headerFlowEnabled]);
   const [searchTypingAnim, setSearchTypingAnim] = useState(false);
   const searchTypingTimerRef = useRef<number | null>(null);
   const [colOrder, setColOrder] = useState<("sender" | "subject" | "date")[]>(() => {
@@ -1788,8 +1802,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const t1 = setTimeout(() => setSplashStage("fading"), 1350);
-    const t2 = setTimeout(() => setSplashStage("hidden"), 1800);
+    const t1 = setTimeout(() => setSplashStage("fading"), 2000);
+    const t2 = setTimeout(() => setSplashStage("hidden"), 2550);
     return () => {
       clearTimeout(t1);
       clearTimeout(t2);
@@ -4321,83 +4335,93 @@ export default function App() {
       }}
     >
       {/* PRO STARTUP SPLASH & FIRST-TIME WINDOWS-STYLE CIRCULAR SYNC */}
-      {(splashStage !== "hidden" || initialSyncState) && (
+      {(splashStage !== "hidden" || initialSyncState) && (() => {
+        const isLightSplash = ["outlook-blue", "azul-ejecutivo"].includes(activeTheme);
+        const s1 = isLightSplash ? "#7e22ce" : "#a855f7";
+        const s2 = isLightSplash ? "#0284c7" : "#38bdf8";
+        const s3 = isLightSplash ? "#16a34a" : "#22c55e";
+        const centerDot = isLightSplash ? "#7e22ce" : "#ffffff";
+        return (
         <div
           className={`fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[var(--background)] transition-all duration-500 ${
             !initialSyncState && splashStage === "fading" ? "opacity-0 scale-105 pointer-events-none" : "opacity-100 scale-100"
           }`}
         >
-          <div className="relative flex flex-col items-center gap-5">
-            <div
-              className="absolute -top-6 w-36 h-36 rounded-full blur-3xl bg-[var(--primary)]/30 pointer-events-none"
-              style={{ animation: "splashGlow 2s ease-in-out infinite" }}
-            />
-            {initialSyncState ? (
-              <div className="relative w-36 h-36 flex items-center justify-center">
-                {/* Pulsing outer halo */}
-                <div
-                  className="absolute inset-0 rounded-full border-2 border-[var(--primary)]/30"
-                  style={{ animation: "syncPulseRing 2.2s ease-in-out infinite" }}
-                />
-                {/* Rotating orbital arc */}
-                <div
-                  className="absolute inset-1 rounded-full border-2 border-transparent border-t-sky-400 border-r-purple-400/70"
-                  style={{ animation: "syncOrbit 1.8s linear infinite" }}
-                />
-                {/* Progress ring */}
-                <svg className="w-32 h-32 -rotate-90" viewBox="0 0 100 100">
-                  <circle cx="50" cy="50" r="42" stroke="var(--border)" strokeWidth="6" fill="none" />
+          <div className="relative flex flex-col items-center gap-3">
+            <div className="relative w-80 h-80 flex items-center justify-center">
+              <SplashConstellationCanvas isLight={isLightSplash} isSync={Boolean(initialSyncState)} />
+              {initialSyncState && (
+                <svg className="absolute w-32 h-32 -rotate-90 z-[4] pointer-events-none" viewBox="0 0 100 100">
+                  <circle cx="50" cy="50" r="44" stroke="var(--border)" strokeWidth="4" fill="none" />
                   <circle
                     cx="50"
                     cy="50"
-                    r="42"
+                    r="44"
                     stroke="url(#syncGrad)"
-                    strokeWidth="6"
+                    strokeWidth="4"
                     fill="none"
                     strokeLinecap="round"
-                    strokeDasharray={264}
-                    strokeDashoffset={264 - (264 * initialSyncState.pct) / 100}
+                    strokeDasharray={276}
+                    strokeDashoffset={276 - (276 * initialSyncState.pct) / 100}
                     className="transition-all duration-500"
                   />
                   <defs>
                     <linearGradient id="syncGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                      <stop offset="0%" stopColor="#3b82f6" />
-                      <stop offset="50%" stopColor="#a855f7" />
-                      <stop offset="100%" stopColor="#22c55e" />
+                      <stop offset="0%" stopColor={s1} />
+                      <stop offset="50%" stopColor={s2} />
+                      <stop offset="100%" stopColor={s3} />
                     </linearGradient>
                   </defs>
                 </svg>
-                {/* Floating envelope + percentage */}
-                <div
-                  className="absolute flex flex-col items-center justify-center"
-                  style={{ animation: "syncFloat 2.4s ease-in-out infinite" }}
-                >
-                  <svg className="w-7 h-7 mb-0.5 drop-shadow" viewBox="0 0 24 24" fill="none">
-                    <path d="M2 6.5V18a2 2 0 002 2h3V11.5L2 7.8V6.5z" fill="#4285F4" />
-                    <path d="M22 6.5V18a2 2 0 01-2 2h-3V11.5l5-3.7V6.5z" fill="#34A853" />
-                    <path d="M17 11.5V20h-10v-8.5l5 3.7 5-3.7z" fill="#FBBC05" opacity="0.28" />
-                    <path d="M22 6.5L12 13.8 2 6.5A2 2 0 014 4h.5L12 9.5 19.5 4H20a2 2 0 012 2.5z" fill="#EA4335" />
-                  </svg>
-                  <span className="text-base font-bold font-mono text-[var(--foreground)]">
+              )}
+              <div
+                className="relative z-[5] w-20 h-20 rounded-2xl border shadow-2xl flex flex-col items-center justify-center backdrop-blur-md"
+                style={{
+                  background: isLightSplash ? "rgba(255,255,255,0.92)" : "rgba(11,17,29,0.88)",
+                  borderColor: isLightSplash ? "rgba(126,34,206,0.28)" : "rgba(168,85,247,0.38)",
+                  boxShadow: isLightSplash
+                    ? "0 18px 40px rgba(15,23,42,0.14), 0 0 28px rgba(126,34,206,0.12)"
+                    : "0 20px 45px rgba(0,0,0,0.72), 0 0 32px rgba(168,85,247,0.22)",
+                  animation: "splashPop 0.65s cubic-bezier(0.22, 1, 0.36, 1) both",
+                }}
+              >
+                <svg className={initialSyncState ? "w-9 h-9" : "w-11 h-11"} viewBox="0 0 24 24" fill="none">
+                  <defs>
+                    <linearGradient id="splashEnvGrad" x1="2" y1="5" x2="22" y2="19" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" stopColor={s1} />
+                      <stop offset="55%" stopColor={s2} />
+                      <stop offset="100%" stopColor={s3} />
+                    </linearGradient>
+                  </defs>
+                  <rect
+                    x="2.5"
+                    y="5"
+                    width="19"
+                    height="14"
+                    rx="3"
+                    fill="url(#splashEnvGrad)"
+                    fillOpacity={isLightSplash ? 0.12 : 0.16}
+                    stroke="url(#splashEnvGrad)"
+                    strokeWidth="1.6"
+                  />
+                  <path
+                    d="M3.5 6.5L12 13.2L20.5 6.5"
+                    stroke="url(#splashEnvGrad)"
+                    strokeWidth="1.7"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  <circle cx="12" cy="13.2" r="1.4" fill={centerDot} />
+                </svg>
+                {initialSyncState && (
+                  <span className="text-[11px] font-bold font-mono text-[var(--primary)] leading-none mt-0.5">
                     {initialSyncState.pct}%
                   </span>
-                </div>
+                )}
               </div>
-            ) : (
-              <div
-                className="relative w-20 h-20 rounded-2xl bg-[var(--card)] border border-[var(--border)] shadow-2xl flex items-center justify-center"
-                style={{ animation: "splashPop 0.65s cubic-bezier(0.22, 1, 0.36, 1) both" }}
-              >
-                <svg className="w-11 h-11" viewBox="0 0 24 24" fill="none">
-                  <path d="M2 6.5V18a2 2 0 002 2h3V11.5L2 7.8V6.5z" fill="#4285F4" />
-                  <path d="M22 6.5V18a2 2 0 01-2 2h-3V11.5l5-3.7V6.5z" fill="#34A853" />
-                  <path d="M17 11.5V20h-10v-8.5l5 3.7 5-3.7z" fill="#FBBC05" opacity="0.22" />
-                  <path d="M22 6.5L12 13.8 2 6.5A2 2 0 014 4h.5L12 9.5 19.5 4H20a2 2 0 012 2.5z" fill="#EA4335" />
-                </svg>
-              </div>
-            )}
+            </div>
             <div
-              className="text-center space-y-1.5"
+              className="text-center space-y-1.5 -mt-3"
               style={{ animation: "splashFadeUp 0.6s ease-out 0.2s both" }}
             >
               <div className="text-xl font-bold tracking-tight text-[var(--foreground)]">
@@ -4408,7 +4432,7 @@ export default function App() {
               </div>
             </div>
             {initialSyncState ? (
-              <div className="flex flex-col items-center gap-3">
+              <div className="flex flex-col items-center gap-3 mt-1">
                 <div className="w-60 h-1.5 rounded-full bg-[var(--border)] overflow-hidden relative">
                   <div
                     className="h-full rounded-full bg-gradient-to-r from-blue-500 via-purple-500 to-emerald-400 transition-all duration-500 relative overflow-hidden"
@@ -4437,22 +4461,31 @@ export default function App() {
               </div>
             ) : (
               <div
-                className="w-44 h-1 rounded-full bg-[var(--border)] overflow-hidden"
+                className="w-48 h-1 rounded-full bg-[var(--border)] overflow-hidden mt-1"
                 style={{ animation: "splashFadeUp 0.5s ease-out 0.35s both" }}
               >
                 <div
-                  className="h-full w-1/2 rounded-full bg-[var(--primary)]"
+                  className="h-full w-1/2 rounded-full bg-gradient-to-r from-purple-500 via-sky-400 to-emerald-400"
                   style={{ animation: "splashBar 1.1s ease-in-out infinite" }}
                 />
               </div>
             )}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* HEADER */}
-      <header className="px-3 py-2 flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-2.5 shrink-0">
+      <header className="relative px-3 py-2 flex items-center justify-between gap-3 shrink-0">
+        {headerFlowEnabled && (
+          <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
+            <HeaderSyncFlowCanvas
+              active={syncing || Boolean(progressTask) || Boolean(bgStatus) || loadingMailDetail}
+              theme={activeTheme}
+            />
+          </div>
+        )}
+        <div className="relative z-[1] flex items-center gap-2.5 shrink-0">
           {/* Gmail SVG */}
           <svg className="w-7 h-7 shrink-0" viewBox="0 0 24 24" fill="none">
             <path d="M2 6.5V18a2 2 0 002 2h3V11.5L2 7.8V6.5z" fill="#4285F4" />
@@ -4526,7 +4559,7 @@ export default function App() {
         </div>
 
         {/* Search Bar */}
-        <div ref={searchContainerRef} className="flex-1 max-w-2xl relative">
+        <div ref={searchContainerRef} className="flex-1 max-w-2xl relative z-[1]">
           <div className={`flex items-center bg-[var(--card)] border rounded-full px-3.5 py-2 transition ${showAdvSearch || hasActiveAdvFilters ? "border-[var(--primary)] ring-1 ring-[var(--primary)]/30" : "border-[var(--border)]"}`}>
             <span className={`text-[var(--muted-foreground)] mr-2.5 text-sm inline-block transition-transform ${searchTypingAnim ? "anim-mag-pulse text-[var(--primary)]" : ""}`}>🔍</span>
             <input
@@ -4795,7 +4828,7 @@ export default function App() {
         </div>
 
         {/* Status & Settings */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="relative z-[1] flex items-center gap-2 shrink-0">
           {calendarBeacon && (
             <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-red-600 text-white text-xs font-bold shadow-lg ring-2 ring-amber-300/80 animate-pulse">
               <span>🚨 📅</span>
@@ -6167,6 +6200,33 @@ export default function App() {
                         }`}
                       >
                         Clásico
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[var(--muted-foreground)] mb-1">Animación al sincronizar:</div>
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setHeaderFlowEnabled(true)}
+                        className={`py-1 px-1.5 rounded border text-center cursor-pointer transition ${
+                          headerFlowEnabled
+                            ? "border-[var(--primary)] bg-[var(--primary)]/20 font-semibold"
+                            : "border-[var(--border)] hover:bg-[var(--secondary)]"
+                        }`}
+                      >
+                        ✨ Puntos en barra
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setHeaderFlowEnabled(false)}
+                        className={`py-1 px-1.5 rounded border text-center cursor-pointer transition ${
+                          !headerFlowEnabled
+                            ? "border-[var(--primary)] bg-[var(--primary)]/20 font-semibold"
+                            : "border-[var(--border)] hover:bg-[var(--secondary)]"
+                        }`}
+                      >
+                        Apagada
                       </button>
                     </div>
                   </div>
