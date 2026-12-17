@@ -103,7 +103,7 @@ import { CasioCalculator } from "./components/CasioCalculator";
 import { SplashConstellationCanvas, HeaderSyncFlowCanvas } from "./components/AmbientAnimations";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.52";
+const APP_VERSION = "0.1.53";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -8107,7 +8107,10 @@ export default function App() {
                   </select>
                 )}
               </div>
-              <div className="flex-1 p-4 flex flex-col gap-2 overflow-y-auto">
+              <div
+                className="flex-1 min-h-0 p-4 overflow-y-auto"
+                onClick={() => composeEditorRef.current?.focus()}
+              >
                 <div
                   ref={composeEditorRef}
                   contentEditable
@@ -8139,56 +8142,59 @@ export default function App() {
                     saveEditorSelection();
                   }}
                   data-placeholder="Escribí tu mensaje o arrastrá archivos aquí..."
-                  className="flex-1 w-full bg-transparent text-sm focus:outline-none min-h-[140px] leading-relaxed [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--border)] [&_blockquote]:pl-3 [&_blockquote]:text-[var(--muted-foreground)] [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 empty:before:content-[attr(data-placeholder)] empty:before:text-[var(--muted-foreground)]"
+                  className="min-h-full w-full bg-transparent text-sm focus:outline-none leading-relaxed [&_img]:max-w-full [&_img]:h-auto [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--border)] [&_blockquote]:pl-3 [&_blockquote]:text-[var(--muted-foreground)] [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 empty:before:content-[attr(data-placeholder)] empty:before:text-[var(--muted-foreground)]"
                 />
-                {composeFiles.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {composeFiles.map((f, i) => (
-                      <span
-                        key={i}
-                        title="Doble clic para abrir el adjunto"
-                        onDoubleClick={() => {
-                          if (!f.content_base64) {
-                            notify("El adjunto está vacío o no tiene contenido disponible");
-                            return;
-                          }
-                          if (isTauri()) {
-                            openAttachmentWithOs(f.filename, f.content_base64).catch((e) =>
-                              notify(`Error abriendo "${f.filename}": ${e}`)
-                            );
-                          } else {
-                            try {
-                              const bin = atob(f.content_base64);
-                              const arr = new Uint8Array(bin.length);
-                              for (let idx = 0; idx < bin.length; idx++) arr[idx] = bin.charCodeAt(idx);
-                              const blob = new Blob([arr], { type: f.content_type || "application/octet-stream" });
-                              const url = URL.createObjectURL(blob);
-                              window.open(url, "_blank");
-                            } catch {
-                              notify("No se pudo abrir el adjunto en el navegador");
-                            }
-                          }
-                        }}
-                        className="px-2 py-1 rounded-full bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)] text-xs cursor-pointer select-none inline-flex items-center gap-1 transition"
-                      >
-                        <span>📎 {f.filename}</span>
-                        <button
-                          type="button"
-                          onDoubleClick={(e) => e.stopPropagation()}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setComposeFiles((prev) => prev.filter((_, idx) => idx !== i));
-                          }}
-                          className="hover:text-red-400 cursor-pointer ml-0.5"
-                          title="Quitar adjunto"
-                        >
-                          ✕
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                )}
               </div>
+              {composeFiles.length > 0 && (
+                <div className="shrink-0 px-4 py-2 border-t border-[var(--border)] bg-[var(--sidebar)]/70 max-h-24 overflow-y-auto flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-semibold text-[var(--muted-foreground)] mr-1 shrink-0">
+                    📎 Adjuntos ({composeFiles.length}):
+                  </span>
+                  {composeFiles.map((f, i) => (
+                    <span
+                      key={i}
+                      title="Doble clic para abrir el adjunto"
+                      onDoubleClick={() => {
+                        if (!f.content_base64) {
+                          notify("El adjunto está vacío o no tiene contenido disponible");
+                          return;
+                        }
+                        if (isTauri()) {
+                          openAttachmentWithOs(f.filename, f.content_base64).catch((e) =>
+                            notify(`Error abriendo "${f.filename}": ${e}`)
+                          );
+                        } else {
+                          try {
+                            const bin = atob(f.content_base64);
+                            const arr = new Uint8Array(bin.length);
+                            for (let idx = 0; idx < bin.length; idx++) arr[idx] = bin.charCodeAt(idx);
+                            const blob = new Blob([arr], { type: f.content_type || "application/octet-stream" });
+                            const url = URL.createObjectURL(blob);
+                            window.open(url, "_blank");
+                          } catch {
+                            notify("No se pudo abrir el adjunto en el navegador");
+                          }
+                        }
+                      }}
+                      className="px-2 py-0.5 rounded-full bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)] text-xs cursor-pointer select-none inline-flex items-center gap-1 transition"
+                    >
+                      <span>📎 {f.filename}</span>
+                      <button
+                        type="button"
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setComposeFiles((prev) => prev.filter((_, idx) => idx !== i));
+                        }}
+                        className="hover:text-red-400 cursor-pointer ml-0.5"
+                        title="Quitar adjunto"
+                      >
+                        ✕
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
               <div className="px-4 py-2.5 border-t border-[var(--border)] flex justify-between items-center relative">
                 <div className="flex items-center gap-2">
                   <div ref={scheduleMenuRef} className="relative inline-flex rounded-full shadow-sm">
