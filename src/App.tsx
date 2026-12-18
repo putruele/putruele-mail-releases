@@ -103,7 +103,7 @@ import { CasioCalculator } from "./components/CasioCalculator";
 import { SplashConstellationCanvas, HeaderSyncFlowCanvas } from "./components/AmbientAnimations";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.55";
+const APP_VERSION = "0.1.56";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -558,6 +558,13 @@ export default function App() {
   const [currentLabel, setCurrentLabel] = useState<string | null>(null);
   const [selectedUid, setSelectedUid] = useState<number | null>(101);
   const [readingFull, setReadingFull] = useState<boolean>(false);
+  const readingFullRef = useRef<boolean>(false);
+  const openedFullAtRef = useRef<number>(0);
+  function setReadingFullSafe(next: boolean) {
+    readingFullRef.current = next;
+    if (next) openedFullAtRef.current = Date.now();
+    setReadingFull(next);
+  }
   const [progressTask, setProgressTask] = useState<{ label: string; pct: number } | null>(null);
   const [layoutMode, setLayoutMode] = useState<"gmail" | "outlook-right" | "outlook-bottom">(() => {
     const v = localStorage.getItem("pm_layout");
@@ -1965,7 +1972,7 @@ export default function App() {
         setCurrentFolder("inbox");
         setCurrentLabel(rem.folder);
       }
-      setReadingFull(false);
+      setReadingFullSafe(false);
       setCurrentPage(0);
     } else {
       // Ya estamos en la carpeta destino; limpiar filtros si ocultan el mail
@@ -2027,13 +2034,13 @@ export default function App() {
         const detail = await fetchEmailDetail(folder, uid);
         setEmails((prev) => (prev.some((m) => m.uid === uid) ? prev : [detail, ...prev]));
         setSelectedUid(uid);
-        setReadingFull(true);
+        setReadingFullSafe(true);
       } catch {
         notify("No se pudo abrir el correo vinculado (probá sincronizar esa carpeta)");
       }
     } else {
       setSelectedUid(uid);
-      setReadingFull(true);
+      setReadingFullSafe(true);
     }
   }
   const [splashStage, setSplashStage] = useState<"visible" | "fading" | "hidden">("visible");
@@ -3091,7 +3098,6 @@ export default function App() {
       return;
     }
     const seq = ++syncSeqRef.current;
-    setReadingFull(false);
     // 1. Cargar caché local SQLite al instante (0 ms) para no quedar colgado
     let cachedList: EmailRecord[] = [];
     try {
@@ -3101,7 +3107,13 @@ export default function App() {
         knownInboxUidsRef.current = new Set(cachedList.map((m) => m.uid));
       }
       setEmails(cachedList);
-      setSelectedUid(layoutMode === "gmail" ? null : (cachedList[0]?.uid ?? null));
+      setSelectedUid((prev) =>
+        readingFullRef.current && prev && cachedList.some((m) => m.uid === prev)
+          ? prev
+          : layoutMode === "gmail"
+          ? null
+          : (cachedList[0]?.uid ?? null)
+      );
     } catch {
       // ignorar si aún no hay caché
     }
@@ -3178,7 +3190,9 @@ export default function App() {
         })
       );
       setSelectedUid((prev) =>
-        layoutMode === "gmail"
+        readingFullRef.current && prev && items.some((m) => m.uid === prev)
+          ? prev
+          : layoutMode === "gmail"
           ? null
           : prev && items.some((m) => m.uid === prev)
           ? prev
@@ -3551,8 +3565,10 @@ export default function App() {
   }
 
   const selectedMail = useMemo(
-    () => filteredEmails.find((e) => e.uid === selectedUid) || null,
-    [filteredEmails, selectedUid]
+    () =>
+      filteredEmails.find((e) => e.uid === selectedUid) ||
+      (readingFull && selectedUid !== null ? emails.find((e) => e.uid === selectedUid) || null : null),
+    [filteredEmails, emails, selectedUid, readingFull]
   );
 
   const PAGE_SIZE = 50;
@@ -3676,7 +3692,7 @@ export default function App() {
         // No cerrar Redactar (composeOpen) con Esc para evitar perder borradores
         if (readingFull && !composeOpen) {
           e.preventDefault();
-          setReadingFull(false);
+          setReadingFullSafe(false);
           return;
         }
         return;
@@ -3855,7 +3871,7 @@ export default function App() {
     }
     setSelectedUid(mail.uid);
     if (layoutMode === "gmail" || openFull) {
-      setReadingFull(true);
+      setReadingFullSafe(true);
     }
     const folder = currentLabel || currentFolder;
     if (mail.unread) {
@@ -4294,7 +4310,7 @@ export default function App() {
   async function handleMarkAsSpam(mail: EmailRecord) {
     setEmails((prev) => prev.filter((x) => x.uid !== mail.uid));
     if (selectedUid === mail.uid) {
-      setReadingFull(false);
+      setReadingFullSafe(false);
     }
     if (isTauri()) {
       setProgressTask({ label: "Marcando como Spam en Gmail...", pct: 60 });
@@ -5695,7 +5711,7 @@ export default function App() {
                 onClick={() => {
                   setCurrentFolder(f.id);
                   setCurrentLabel(null);
-                  setReadingFull(false);
+                  setReadingFullSafe(false);
                   setCurrentPage(0);
                   if (isTauri() && f.id !== "scheduled") handleSync(f.id);
                 }}
@@ -5948,7 +5964,7 @@ export default function App() {
                           onClick={() => {
                             if (l) {
                               setCurrentLabel(l.id);
-                              setReadingFull(false);
+                              setReadingFullSafe(false);
                               setCurrentPage(0);
                               if (isTauri()) handleSync(l.id);
                             }
@@ -5984,7 +6000,7 @@ export default function App() {
                           onClick={() => {
                             if (l) {
                               setCurrentLabel(l.id);
-                              setReadingFull(false);
+                              setReadingFullSafe(false);
                               setCurrentPage(0);
                               if (isTauri()) handleSync(l.id);
                             } else if (hasChildren) {
@@ -6456,7 +6472,7 @@ export default function App() {
                             .catch((e: any) => notify(`Error actualizando estado: ${e}`));
                         }
                         if (layoutMode === "gmail") {
-                          setReadingFull(false);
+                          setReadingFullSafe(false);
                           setSelectedUid(null);
                         }
                         notify("📩 Marcado como no leído");
@@ -6825,7 +6841,7 @@ export default function App() {
                   setEmails([]);
                   setSelectedUids([]);
                   setSelectedUid(null);
-                  setReadingFull(false);
+                  setReadingFullSafe(false);
                   if (isTauri()) {
                     setProgressTask({ label: `Vaciando Papelera (${uids.length} correos)...`, pct: 55 });
                     try {
@@ -6889,7 +6905,7 @@ export default function App() {
                   setEmails([]);
                   setSelectedUids([]);
                   setSelectedUid(null);
-                  setReadingFull(false);
+                  setReadingFullSafe(false);
                   if (isTauri()) {
                     setProgressTask({ label: `Vaciando Spam (${uids.length} correos)...`, pct: 55 });
                     try {
@@ -7507,7 +7523,10 @@ export default function App() {
               <section className="flex-1 min-h-0 min-w-0 bg-[var(--background)] overflow-y-auto p-5">
                 {readingFull && (
                   <button
-                    onClick={() => setReadingFull(false)}
+                    onClick={() => {
+                      if (Date.now() - openedFullAtRef.current < 350) return;
+                      setReadingFullSafe(false);
+                    }}
                     className="mb-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)] text-xs font-medium"
                   >
                     ← Volver a la lista
@@ -7549,7 +7568,7 @@ export default function App() {
                               .catch((e: any) => notify(`Error actualizando estado: ${e}`));
                           }
                           if (layoutMode === "gmail") {
-                            setReadingFull(false);
+                            setReadingFullSafe(false);
                             setSelectedUid(null);
                           }
                           notify("📩 Marcado como no leído");
