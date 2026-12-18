@@ -103,7 +103,7 @@ import { CasioCalculator } from "./components/CasioCalculator";
 import { SplashConstellationCanvas, HeaderSyncFlowCanvas } from "./components/AmbientAnimations";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.53";
+const APP_VERSION = "0.1.55";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -651,6 +651,36 @@ export default function App() {
       setTimeout(() => ctx.close().catch(() => {}), 800);
     } catch {
       // ignorar si el navegador bloquea audio sin interacción
+    }
+  }
+
+  function playReminderSound() {
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      if (ctx.state === "suspended") ctx.resume().catch(() => {});
+      const now = ctx.currentTime;
+      const playNote = (freq: number, start: number, dur: number, vol: number) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, now + start);
+        gain.gain.setValueAtTime(0.0001, now + start);
+        gain.gain.exponentialRampToValueAtTime(vol, now + start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + start + dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + start);
+        osc.stop(now + start + dur + 0.02);
+      };
+      // 3 notas cristalinas ascendentes (La5 -> Do#6 -> Mi6)
+      playNote(880.0, 0, 0.24, 0.15);
+      playNote(1108.73, 0.14, 0.24, 0.15);
+      playNote(1318.51, 0.28, 0.42, 0.17);
+      setTimeout(() => ctx.close().catch(() => {}), 1500);
+    } catch {
+      // ignorar
     }
   }
 
@@ -1683,6 +1713,271 @@ export default function App() {
     return () => clearInterval(iv);
   }, [stickyNotes]);
 
+  type MailReminder = {
+    id: string;
+    folder: string;
+    uid: number;
+    subject: string;
+    sender: string;
+    remindAt: number; // unix seconds
+    note?: string;
+    notifiedAt?: number;
+  };
+
+  const reminderAccountKey = useMemo(() => {
+    const email = (config.gmail_email || config.smtp_email || "default").trim().toLowerCase();
+    return `pm_mail_reminders_${email}`;
+  }, [config.gmail_email, config.smtp_email]);
+
+  const [mailReminders, setMailReminders] = useState<MailReminder[]>(() => {
+    try {
+      const raw = localStorage.getItem(reminderAccountKey);
+      return raw ? (JSON.parse(raw) as MailReminder[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(reminderAccountKey);
+      setMailReminders(raw ? (JSON.parse(raw) as MailReminder[]) : []);
+    } catch {
+      setMailReminders([]);
+    }
+  }, [reminderAccountKey]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(reminderAccountKey, JSON.stringify(mailReminders));
+    } catch {}
+  }, [mailReminders, reminderAccountKey]);
+
+  const [reminderNowSec, setReminderNowSec] = useState<number>(() => Math.floor(Date.now() / 1000));
+  const [reminderModalMail, setReminderModalMail] = useState<{ mail: EmailRecord; folder: string } | null>(null);
+  const [reminderDtInput, setReminderDtInput] = useState<string>("");
+  const [reminderNoteInput, setReminderNoteInput] = useState<string>("");
+  const [showRemindersMenu, setShowRemindersMenu] = useState<boolean>(false);
+  const remindersMenuRef = useRef<HTMLDivElement | null>(null);
+  const pendingReminderJumpRef = useRef<MailReminder | null>(null);
+
+  const reminderByKey = useMemo(() => {
+    const map = new Map<string, MailReminder>();
+    for (const r of mailReminders) {
+      map.set(`${r.folder}:${r.uid}`, r);
+    }
+    return map;
+  }, [mailReminders]);
+
+  const dueReminders = useMemo(
+    () =>
+      mailReminders
+        .filter((r) => r.remindAt <= reminderNowSec)
+        .sort((a, b) => a.remindAt - b.remindAt),
+    [mailReminders, reminderNowSec]
+  );
+
+  // Cerrar menú desplegable 🔔 N al hacer clic afuera
+  useEffect(() => {
+    if (!showRemindersMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (remindersMenuRef.current && !remindersMenuRef.current.contains(e.target as Node)) {
+        setShowRemindersMenu(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [showRemindersMenu]);
+
+  // Chequeo cada 15s de recordatorios vencidos (dispara sonido y notificación 1 sola vez por vencimiento)
+  useEffect(() => {
+    const checkDue = () => {
+      const now = Math.floor(Date.now() / 1000);
+      setReminderNowSec(now);
+      let firedAny = false;
+      setMailReminders((prev) => {
+        let changed = false;
+        const next = prev.map((r) => {
+          if (r.remindAt <= now && !r.notifiedAt) {
+            changed = true;
+            firedAny = true;
+            if (isTauri()) {
+              const title = `🔔 Recordatorio: ${r.sender}`;
+              const body = r.note ? `${r.subject} — ${r.note}` : r.subject;
+              sendNativeNotification(title, body).catch(() => {});
+            }
+            return { ...r, notifiedAt: now };
+          }
+          return r;
+        });
+        return changed ? next : prev;
+      });
+      if (firedAny) {
+        playReminderSound();
+      }
+    };
+    checkDue();
+    const iv = setInterval(checkDue, 15_000);
+    return () => clearInterval(iv);
+  }, []);
+
+  function toLocalDatetimeInputValue(tsSec: number): string {
+    const d = new Date(tsSec * 1000);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function formatReminderShort(tsSec: number): string {
+    const d = new Date(tsSec * 1000);
+    const now = new Date();
+    const sameDay =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    const tom = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const isTomorrow =
+      d.getFullYear() === tom.getFullYear() &&
+      d.getMonth() === tom.getMonth() &&
+      d.getDate() === tom.getDate();
+    const hhmm = d.toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false });
+    if (sameDay) return `Hoy ${hhmm}`;
+    if (isTomorrow) return `Mañana ${hhmm}`;
+    return `${d.toLocaleDateString("es-AR", { day: "2-digit", month: "2-digit" })} ${hhmm}`;
+  }
+
+  function getSmartReminderPresets(): { label: string; icon: string; tsSec: number }[] {
+    const now = new Date();
+    const day = now.getDay(); // 0=Dom, 1=Lun..5=Vie, 6=Sab
+    const mins = now.getHours() * 60 + now.getMinutes();
+    const mkTime = (addDays: number, h: number, m: number) => {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + addDays, h, m, 0, 0);
+      return Math.floor(d.getTime() / 1000);
+    };
+    const in1h = new Date(now.getTime() + 3600 * 1000);
+    const in1hLabel = in1h.toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false });
+    const in1hTs = Math.floor(in1h.getTime() / 1000);
+
+    const daysToMon = day === 5 ? 3 : day === 6 ? 2 : day === 0 ? 1 : 8 - day;
+    const isWeekend = day === 0 || day === 6;
+
+    if (isWeekend) {
+      return [
+        { icon: "⏱️", label: `En 1 hora (${in1hLabel})`, tsSec: in1hTs },
+        { icon: "☕", label: "Lunes 08:30", tsSec: mkTime(daysToMon, 8, 30) },
+        { icon: "☀️", label: "Lunes 11:00", tsSec: mkTime(daysToMon, 11, 0) },
+        { icon: "📅", label: "En 1 semana", tsSec: mkTime(7, 9, 0) },
+      ];
+    }
+    if (mins < 12 * 60 + 30) {
+      return [
+        { icon: "⏱️", label: `En 1 hora (${in1hLabel})`, tsSec: in1hTs },
+        { icon: "🌤️", label: "Hoy 14:00", tsSec: mkTime(0, 14, 0) },
+        { icon: "☀️", label: "Mañana 09:00", tsSec: mkTime(1, 9, 0) },
+        { icon: "📅", label: "Lunes 09:00", tsSec: mkTime(daysToMon, 9, 0) },
+      ];
+    }
+    if (mins < 15 * 60 + 30) {
+      return [
+        { icon: "⏱️", label: `En 1 hora (${in1hLabel})`, tsSec: in1hTs },
+        { icon: "🌆", label: "Hoy 17:00", tsSec: mkTime(0, 17, 0) },
+        { icon: "☀️", label: day === 5 ? "Lunes 09:00" : "Mañana 09:00", tsSec: day === 5 ? mkTime(3, 9, 0) : mkTime(1, 9, 0) },
+        { icon: "📅", label: day === 5 ? "En 1 semana" : "Lunes 09:00", tsSec: day === 5 ? mkTime(7, 9, 0) : mkTime(daysToMon, 9, 0) },
+      ];
+    }
+    if (mins < 17 * 60) {
+      return [
+        { icon: "⏱️", label: `En 1 hora (${in1hLabel})`, tsSec: in1hTs },
+        { icon: "🌆", label: "Hoy 18:30", tsSec: mkTime(0, 18, 30) },
+        { icon: "☀️", label: day === 5 ? "Lunes 09:00" : "Mañana 09:00", tsSec: day === 5 ? mkTime(3, 9, 0) : mkTime(1, 9, 0) },
+        { icon: "📅", label: day === 5 ? "En 1 semana" : "Lunes 09:00", tsSec: day === 5 ? mkTime(7, 9, 0) : mkTime(daysToMon, 9, 0) },
+      ];
+    }
+    // >= 17:00 (fin de jornada)
+    if (day === 5) {
+      return [
+        { icon: "⏱️", label: `En 1 hora (${in1hLabel})`, tsSec: in1hTs },
+        { icon: "☕", label: "Lunes 08:30", tsSec: mkTime(3, 8, 30) },
+        { icon: "☀️", label: "Lunes 11:00", tsSec: mkTime(3, 11, 0) },
+        { icon: "📅", label: "En 1 semana", tsSec: mkTime(7, 9, 0) },
+      ];
+    }
+    return [
+      { icon: "⏱️", label: `En 1 hora (${in1hLabel})`, tsSec: in1hTs },
+      { icon: "☕", label: "Mañana 08:30", tsSec: mkTime(1, 8, 30) },
+      { icon: "☀️", label: "Mañana 11:00", tsSec: mkTime(1, 11, 0) },
+      { icon: "📅", label: "Lunes 09:00", tsSec: mkTime(daysToMon, 9, 0) },
+    ];
+  }
+
+  function openReminderModal(mail: EmailRecord) {
+    if (mail.uid <= 0) return;
+    const folder = currentLabel || currentFolder;
+    const existing = reminderByKey.get(`${folder}:${mail.uid}`);
+    const defaultTs = existing ? existing.remindAt : Math.floor(Date.now() / 1000) + 3600;
+    setReminderDtInput(toLocalDatetimeInputValue(defaultTs));
+    setReminderNoteInput(existing?.note || "");
+    setReminderModalMail({ mail, folder });
+  }
+
+  function saveMailReminder(tsSec: number) {
+    if (!reminderModalMail) return;
+    const { mail, folder } = reminderModalMail;
+    const key = `${folder}:${mail.uid}`;
+    const note = reminderNoteInput.trim() || undefined;
+    const rec: MailReminder = {
+      id: key,
+      folder,
+      uid: mail.uid,
+      subject: mail.subject || "(Sin asunto)",
+      sender: mail.from_name || mail.from_email || "Remitente",
+      remindAt: tsSec,
+      note,
+    };
+    setMailReminders((prev) => [...prev.filter((r) => r.id !== key), rec]);
+    setReminderModalMail(null);
+    notify(`🔔 Recordatorio guardado: ${formatReminderShort(tsSec)}`);
+  }
+
+  function removeMailReminder(folder: string, uid: number) {
+    const key = `${folder}:${uid}`;
+    setMailReminders((prev) => prev.filter((r) => r.id !== key));
+  }
+
+  function snoozeMailReminder(rem: MailReminder, addMinutes = 15) {
+    const nextTs = Math.floor(Date.now() / 1000) + addMinutes * 60;
+    setMailReminders((prev) =>
+      prev.map((r) => (r.id === rem.id ? { ...r, remindAt: nextTs, notifiedAt: undefined } : r))
+    );
+    notify(`🔔 Recordatorio pospuesto ${addMinutes} min`);
+  }
+
+  const [reminderJumpTick, setReminderJumpTick] = useState(0);
+
+  function goToReminder(rem: MailReminder) {
+    setShowRemindersMenu(false);
+    setAppTab("mail");
+    pendingReminderJumpRef.current = rem;
+    const activeFolder = currentLabel || currentFolder;
+    const isStd = ["inbox", "starred", "sent", "drafts", "archived", "spam", "trash"].includes(rem.folder);
+    if (activeFolder !== rem.folder) {
+      if (isStd) {
+        setCurrentLabel(null);
+        setCurrentFolder(rem.folder);
+      } else {
+        setCurrentFolder("inbox");
+        setCurrentLabel(rem.folder);
+      }
+      setReadingFull(false);
+      setCurrentPage(0);
+    } else {
+      // Ya estamos en la carpeta destino; limpiar filtros si ocultan el mail
+      if (!emails.some((m) => m.uid === rem.uid)) {
+        pendingReminderJumpRef.current = null;
+        notify("Este correo fue movido o eliminado de su carpeta original");
+        return;
+      }
+      setReminderJumpTick((n) => n + 1);
+    }
+  }
+
   function createNoteFromMail(mail: EmailRecord) {
     let selectedText = "";
     try {
@@ -2252,8 +2547,20 @@ export default function App() {
   const [busyOverlay, setBusyOverlay] = useState<{ title: string; detail?: string; pct?: number } | null>(null);
   const busyActionRef = useRef(false);
 
+  function removeLocalDraftIds(draftIds: number[]) {
+    if (draftIds.length === 0) return;
+    const idSet = new Set(draftIds);
+    setLocalDrafts((prev) => prev.filter((d) => !idSet.has(d.id)));
+    setSelectedUids((prev) => prev.filter((u) => !(u < 0 && idSet.has(-u))));
+    if (activeDraftId && idSet.has(activeDraftId)) {
+      setActiveDraftId(null);
+      setComposeOpen(false);
+    }
+  }
+
   async function handleBulkAction(action: "archive" | "delete" | "read" | "unread") {
     if (selectedUids.length === 0) return;
+    const draftIds = selectedUids.filter((u) => u < 0).map((u) => -u);
     const targets = emails.filter((m) => selectedUids.includes(m.uid));
     const selectedSet = new Set(selectedUids);
     const folder = currentLabel || currentFolder;
@@ -2262,6 +2569,7 @@ export default function App() {
     setSelectedUids([]);
 
     if (action === "archive") {
+      if (targets.length === 0) return;
       setEmails((prev) => prev.filter((m) => !selectedSet.has(m.uid)));
       notify(`✓ ${targets.length} correos archivados`);
       if (isTauri() && uids.length > 0) {
@@ -2270,14 +2578,34 @@ export default function App() {
           .catch((e: any) => notify(`Error archivando en servidor: ${e}`));
       }
     } else if (action === "delete") {
-      setEmails((prev) => prev.filter((m) => !selectedSet.has(m.uid)));
-      notify(folder === "trash" ? `✓ ${targets.length} correos eliminados` : `✓ ${targets.length} correos movidos a Papelera`);
+      if (draftIds.length > 0) {
+        removeLocalDraftIds(draftIds);
+      }
+      if (uids.length > 0) {
+        const rmIds = new Set(uids.map((u) => `${folder}:${u}`));
+        setMailReminders((prev) => prev.filter((r) => !rmIds.has(r.id)));
+      }
+      if (targets.length > 0) {
+        setEmails((prev) => prev.filter((m) => !selectedSet.has(m.uid)));
+      }
+      const totalDeleted = targets.length + draftIds.length;
+      if (totalDeleted === 0) return;
+      if (targets.length === 0) {
+        notify(`✓ ${draftIds.length} borrador(es) eliminado(s)`);
+      } else {
+        notify(
+          folder === "trash"
+            ? `✓ ${totalDeleted} correos eliminados`
+            : `✓ ${totalDeleted} elemento(s) movido(s) a Papelera / eliminados`
+        );
+      }
       if (isTauri() && uids.length > 0) {
         deleteEmailsBatch(folder, uids)
           .then(() => getUnreadCounts().then(setUnreadCounts).catch(() => {}))
           .catch((e: any) => notify(`Error eliminando en servidor: ${e}`));
       }
     } else if (action === "read" || action === "unread") {
+      if (targets.length === 0) return;
       const markUnread = action === "unread";
       setEmails((prev) =>
         prev.map((m) => (selectedSet.has(m.uid) ? { ...m, unread: markUnread } : m))
@@ -3240,6 +3568,30 @@ export default function App() {
     [filteredEmails, safePage]
   );
 
+  useEffect(() => {
+    const rem = pendingReminderJumpRef.current;
+    if (!rem) return;
+    const activeFolder = currentLabel || currentFolder;
+    if (activeFolder !== rem.folder) return;
+    const inAll = emails.some((m) => m.uid === rem.uid);
+    if (!inAll) return;
+    const idx = filteredEmails.findIndex((m) => m.uid === rem.uid);
+    if (idx === -1) {
+      clearAdvSearch();
+      return;
+    }
+    const targetMail = filteredEmails[idx];
+    pendingReminderJumpRef.current = null;
+    const targetPage = Math.floor(idx / PAGE_SIZE);
+    if (safePage !== targetPage) {
+      setCurrentPage(targetPage);
+    }
+    handleOpenMail(targetMail, layoutMode === "gmail");
+    requestAnimationFrame(() => {
+      document.querySelector(`[data-mail-uid="${rem.uid}"]`)?.scrollIntoView({ block: "center" });
+    });
+  }, [emails, filteredEmails, currentFolder, currentLabel, safePage, layoutMode, reminderJumpTick]);
+
   // Enfocar el contenedor de vista previa de adjunto al abrir (para que Esc funcione incluso en PDFs)
   useEffect(() => {
     if (previewAtt) {
@@ -3259,6 +3611,16 @@ export default function App() {
         if (ctxMenu) {
           e.preventDefault();
           setCtxMenu(null);
+          return;
+        }
+        if (reminderModalMail) {
+          e.preventDefault();
+          setReminderModalMail(null);
+          return;
+        }
+        if (showRemindersMenu) {
+          e.preventDefault();
+          setShowRemindersMenu(false);
           return;
         }
         if (hlPaletteUid !== null) {
@@ -3334,6 +3696,7 @@ export default function App() {
         showHelp ||
         previewAtt ||
         showNotes ||
+        reminderModalMail ||
         busyOverlay ||
         previewLoading
       ) {
@@ -3458,6 +3821,8 @@ export default function App() {
     previewLoading,
     ctxMenu,
     hlPaletteUid,
+    reminderModalMail,
+    showRemindersMenu,
     readingFull,
     pagedEmails,
     selectedUid,
@@ -3527,10 +3892,18 @@ export default function App() {
   }
 
   async function handleDelete(mail: EmailRecord) {
+    if (mail.uid < 0) {
+      removeLocalDraftIds([-mail.uid]);
+      notify("✓ Borrador eliminado");
+      return;
+    }
+    const folder = currentLabel || currentFolder;
+    removeMailReminder(folder, mail.uid);
     setEmails((prev) => prev.filter((x) => x.uid !== mail.uid));
+    setSelectedUids((prev) => prev.filter((u) => u !== mail.uid));
     if (isTauri()) {
       setProgressTask({ label: "Moviendo a Papelera...", pct: 60 });
-      await deleteEmail(currentLabel || currentFolder, mail.uid).catch((e) => notify(`Error: ${e}`));
+      await deleteEmail(folder, mail.uid).catch((e) => notify(`Error: ${e}`));
       setTimeout(() => setProgressTask(null), 800);
     }
     notify("✓ Movido a Papelera");
@@ -5336,7 +5709,12 @@ export default function App() {
                   if (!uid) return;
                   const mail = emails.find((x) => x.uid === uid);
                   if (f.id === "trash") {
-                    if (mail) handleDelete(mail);
+                    if (uid < 0) {
+                      removeLocalDraftIds([-uid]);
+                      notify("✓ Borrador eliminado");
+                    } else if (mail) {
+                      handleDelete(mail);
+                    }
                   } else if (f.id === "spam") {
                     if (mail) handleMarkAsSpam(mail);
                   } else if (f.id === "archived") {
@@ -5948,6 +6326,106 @@ export default function App() {
                 {syncing ? "Sincronizando..." : "🔄 Sincronizar"}
               </button>
 
+              <div className="relative" ref={remindersMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setShowRemindersMenu((v) => !v)}
+                  className={`px-2.5 py-1 rounded font-semibold flex items-center gap-1 transition ${
+                    dueReminders.length > 0
+                      ? "bg-red-500 text-white animate-pulse"
+                      : mailReminders.length > 0
+                      ? "bg-red-500/15 text-red-400 border border-red-500/30 hover:bg-red-500/25"
+                      : "hover:bg-[var(--secondary)] text-[var(--muted-foreground)]"
+                  }`}
+                  title="Recordatorios de correos activos"
+                >
+                  <span>🔔</span>
+                  {mailReminders.length > 0 && <span>{mailReminders.length}</span>}
+                </button>
+                {showRemindersMenu && (
+                  <div className="absolute left-0 top-full mt-1 z-50 w-80 max-h-96 overflow-y-auto rounded-xl bg-[var(--card)] border border-[var(--border)] shadow-2xl p-2 text-xs">
+                    <div className="px-2 py-1.5 border-b border-[var(--border)] flex items-center justify-between font-bold text-[var(--foreground)]">
+                      <span>🔔 Recordatorios ({mailReminders.length})</span>
+                      {dueReminders.length > 0 && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-red-500 text-white">
+                          {dueReminders.length} vencido{dueReminders.length > 1 ? "s" : ""}
+                        </span>
+                      )}
+                    </div>
+                    {mailReminders.length === 0 ? (
+                      <div className="p-4 text-center text-[var(--muted-foreground)]">
+                        No hay recordatorios activos. Usá 🔔 en cualquier correo para agendar uno.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-[var(--border)]/50 mt-1">
+                        {[...mailReminders]
+                          .sort((a, b) => {
+                            const aDue = a.remindAt <= reminderNowSec ? 0 : 1;
+                            const bDue = b.remindAt <= reminderNowSec ? 0 : 1;
+                            if (aDue !== bDue) return aDue - bDue;
+                            return a.remindAt - b.remindAt;
+                          })
+                          .map((r) => {
+                            const isDue = r.remindAt <= reminderNowSec;
+                            return (
+                              <div
+                                key={r.id}
+                                className={`p-2 rounded-lg flex items-start justify-between gap-2 hover:bg-[var(--secondary)]/60 ${
+                                  isDue ? "bg-red-500/10" : ""
+                                }`}
+                              >
+                                <div
+                                  className="min-w-0 flex-1 cursor-pointer"
+                                  onClick={() => goToReminder(r)}
+                                >
+                                  <div className="flex items-center gap-1.5">
+                                    <span
+                                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                        isDue ? "bg-red-500 text-white" : "bg-[var(--secondary)] text-[var(--foreground)]"
+                                      }`}
+                                    >
+                                      {formatReminderShort(r.remindAt)}
+                                    </span>
+                                    <span className="text-[10px] text-[var(--muted-foreground)] truncate">
+                                      {r.sender}
+                                    </span>
+                                  </div>
+                                  <div className="font-semibold text-[var(--foreground)] truncate mt-0.5">
+                                    {r.subject}
+                                  </div>
+                                  {r.note && (
+                                    <div className="text-[11px] text-[var(--muted-foreground)] truncate">
+                                      {r.note}
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => goToReminder(r)}
+                                    className="p-1 rounded hover:bg-[var(--primary)]/20 text-[var(--primary)]"
+                                    title="Ir al correo"
+                                  >
+                                    👁️
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => removeMailReminder(r.folder, r.uid)}
+                                    className="p-1 rounded hover:bg-red-500/20 text-red-400"
+                                    title="Eliminar recordatorio"
+                                  >
+                                    ✕
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {selectedUids.length > 0 ? (
                 <>
                   <span className="px-2 py-0.5 rounded-full bg-[var(--primary)]/20 text-[var(--primary)] font-semibold">
@@ -5993,6 +6471,19 @@ export default function App() {
                     <button onClick={() => handleForward(selectedMail)} className="px-2 py-1 rounded hover:bg-[var(--secondary)]" title="Reenviar">↪️ Reenviar</button>
                     <button onClick={() => handleForwardAsAttachment(selectedMail)} className="px-2 py-1 rounded hover:bg-[var(--secondary)]" title="Reenviar como adjunto">📎 Reenviar como adjunto</button>
                     <button onClick={() => createNoteFromMail(selectedMail)} className="px-2 py-1 rounded hover:bg-amber-500/15 text-amber-500 font-semibold" title="Crear Sticky Note vinculada a este correo (toma texto seleccionado si hay)">📝 + Nota</button>
+                    {selectedMail.uid > 0 && currentFolder !== "scheduled" && (
+                      <button
+                        onClick={() => openReminderModal(selectedMail)}
+                        className={`px-2 py-1 rounded font-semibold ${
+                          reminderByKey.has(`${currentLabel || currentFolder}:${selectedMail.uid}`)
+                            ? "bg-red-500/15 text-red-400 hover:bg-red-500/25"
+                            : "hover:bg-red-500/15 text-red-400"
+                        }`}
+                        title="Programar o editar recordatorio de este correo"
+                      >
+                        🔔 {reminderByKey.has(`${currentLabel || currentFolder}:${selectedMail.uid}`) ? "Recordatorio" : "Recordar"}
+                      </button>
+                    )}
                     {!currentLabel && currentFolder === "spam" ? (
                       <button
                         onClick={() => handleNotSpam(selectedMail)}
@@ -6315,8 +6806,12 @@ export default function App() {
               <button
                 type="button"
                 onClick={async () => {
-                  const uids = emails.map((x) => x.uid);
+                  const uids = emails.filter((x) => x.uid > 0).map((x) => x.uid);
                   if (uids.length === 0) return;
+                  if (isTauri() && (offlineMode || !navigator.onLine)) {
+                    notify("Necesitás conexión (salí de Modo Offline) para vaciar la Papelera");
+                    return;
+                  }
                   const msg = `¿Vaciar la Papelera y eliminar definitivamente estos ${uids.length} correos?\n\nEsta acción no se puede deshacer.`;
                   const ok = isTauri()
                     ? await confirmDialog(msg, {
@@ -6349,6 +6844,70 @@ export default function App() {
                 className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white font-semibold text-xs cursor-pointer shrink-0 transition"
               >
                 🧹 Vaciar Papelera
+              </button>
+            </div>
+          )}
+
+          {/* Non-overlapping Spam Banner (shrink-0 in normal flex flow) */}
+          {!currentLabel && currentFolder === "spam" && emails.length > 0 && (
+            <div
+              className={`shrink-0 px-4 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs ${
+                emails.length >= 500
+                  ? "bg-red-500/15 border-red-500/35 text-red-200"
+                  : emails.length >= 300
+                  ? "bg-amber-500/15 border-amber-500/35 text-amber-200"
+                  : "bg-[var(--card)] border-[var(--border)] text-[var(--muted-foreground)]"
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span>🚫</span>
+                <span className="truncate">
+                  {emails.length >= 300
+                    ? `Tenés ${emails.length} correos acumulados en Spam. Conviene vaciar la carpeta.`
+                    : `Hay ${emails.length} correos en Spam.`}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  const uids = emails.filter((x) => x.uid > 0).map((x) => x.uid);
+                  if (uids.length === 0) return;
+                  if (isTauri() && (offlineMode || !navigator.onLine)) {
+                    notify("Necesitás conexión (salí de Modo Offline) para vaciar Spam");
+                    return;
+                  }
+                  const msg = `¿Vaciar la carpeta Spam y mover estos ${uids.length} correos a la Papelera?`;
+                  const ok = isTauri()
+                    ? await confirmDialog(msg, {
+                        title: "Vaciar Spam",
+                        kind: "warning",
+                        okLabel: "Vaciar Spam",
+                        cancelLabel: "Cancelar",
+                      })
+                    : window.confirm(msg);
+                  if (!ok) return;
+                  setEmails([]);
+                  setSelectedUids([]);
+                  setSelectedUid(null);
+                  setReadingFull(false);
+                  if (isTauri()) {
+                    setProgressTask({ label: `Vaciando Spam (${uids.length} correos)...`, pct: 55 });
+                    try {
+                      await deleteEmailsBatch("spam", uids);
+                      getUnreadCounts().then(setUnreadCounts).catch(() => {});
+                      notify(`✓ Spam vaciado (${uids.length} correos movidos a Papelera)`);
+                    } catch (e: any) {
+                      notify(`Error vaciando Spam: ${e}`);
+                    } finally {
+                      setTimeout(() => setProgressTask(null), 800);
+                    }
+                  } else {
+                    notify("✓ Spam vaciado");
+                  }
+                }}
+                className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white font-semibold text-xs cursor-pointer shrink-0 transition"
+              >
+                🧹 Vaciar Spam
               </button>
             </div>
           )}
@@ -6578,6 +7137,8 @@ export default function App() {
                   const groupLabel = getGroupLabel(m);
                   const prevGroupLabel = idx > 0 ? getGroupLabel(pagedEmails[idx - 1]) : null;
                   const showGroupHeader = groupLabel && groupLabel !== prevGroupLabel;
+                  const rowReminder = m.uid > 0 ? reminderByKey.get(`${currentLabel || currentFolder}:${m.uid}`) : undefined;
+                  const isDueReminder = Boolean(rowReminder && rowReminder.remindAt <= reminderNowSec);
                   return (
                   <React.Fragment key={m.uid}>
                     {showGroupHeader && (
@@ -6597,6 +7158,7 @@ export default function App() {
                     onClick={() => handleOpenMail(m, layoutMode === "gmail")}
                     onDoubleClick={() => handleOpenMail(m, true)}
                     style={{
+                      position: "relative",
                       ...(hlColor
                         ? {
                             backgroundImage: `linear-gradient(90deg, ${hlBgMap[hlColor]} 0%, transparent 85%)`,
@@ -6627,9 +7189,9 @@ export default function App() {
                           }
                         : {}),
                     }}
-                    className={`scroll-mt-9 px-3 ${densityCls} cursor-pointer hover:bg-[var(--secondary)]/60 flex items-center gap-2.5 ${
+                    className={`group scroll-mt-9 px-3 ${densityCls} cursor-pointer hover:bg-[var(--secondary)]/60 flex items-center gap-2.5 ${
                       m.uid === selectedUid ? "bg-[var(--primary)]/12" : ""
-                    }`}
+                    } ${isDueReminder ? "mail-reminder-due" : ""}`}
                   >
                     <div className="w-[114px] shrink-0 flex items-center gap-2">
                     <label
@@ -6861,8 +7423,43 @@ export default function App() {
                         <div
                           key="date"
                           style={{ width: dateColWidth }}
-                          className={`shrink-0 flex items-center ${!isLast ? "border-r border-[var(--border)]/45 pr-2 justify-start" : "justify-end"}`}
+                          className={`shrink-0 flex items-center gap-1.5 ${!isLast ? "border-r border-[var(--border)]/45 pr-2 justify-start" : "justify-end"}`}
                         >
+                          {m.uid > 0 && currentFolder !== "scheduled" && (
+                            rowReminder ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openReminderModal(m);
+                                }}
+                                title={
+                                  rowReminder.note
+                                    ? `Recordatorio: ${formatReminderShort(rowReminder.remindAt)} — ${rowReminder.note}`
+                                    : `Recordatorio: ${formatReminderShort(rowReminder.remindAt)}`
+                                }
+                                className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold shrink-0 transition cursor-pointer ${
+                                  isDueReminder
+                                    ? "bg-red-500 text-white animate-pulse"
+                                    : "bg-red-500/15 text-red-400 border border-red-500/30 hover:bg-red-500/25"
+                                }`}
+                              >
+                                🔔 {formatReminderShort(rowReminder.remindAt)}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openReminderModal(m);
+                                }}
+                                title="Programar recordatorio"
+                                className="opacity-0 group-hover:opacity-100 px-1 py-0.5 rounded text-[11px] text-[var(--muted-foreground)] hover:text-red-400 hover:bg-red-500/10 transition shrink-0 cursor-pointer"
+                              >
+                                🔔
+                              </button>
+                            )
+                          )}
                           <span
                             title={formatLocalDateTime(m.timestamp, m.date_display, true)}
                             style={
@@ -7675,15 +8272,20 @@ export default function App() {
               : { left: composeRect.x, top: composeRect.y, width: composeRect.w, height: composeRect.h }
           }
           className={`fixed z-50 flex flex-col bg-[var(--card)] border border-[var(--border)] shadow-2xl overflow-hidden ${
-            composeMin ? "rounded-t-xl" : "rounded-xl"
+            composeMin ? "rounded-t-xl compose-min-amber" : "rounded-xl"
           }`}
         >
           <div
             onMouseDown={startComposeDrag}
             onClick={() => composeMin && setComposeMin(false)}
-            className="px-4 py-2 bg-[var(--sidebar)] border-b border-[var(--border)] flex justify-between items-center cursor-move select-none"
+            className={`px-4 py-2 border-b border-[var(--border)] flex justify-between items-center cursor-move select-none ${
+              composeMin ? "bg-transparent" : "bg-[var(--sidebar)]"
+            }`}
           >
-            <span className="text-sm font-semibold truncate">{composeSubject || "Mensaje nuevo"}</span>
+            <div className="flex items-center gap-2 min-w-0">
+              {composeMin && <span className="compose-min-dot" />}
+              <span className="text-sm font-semibold truncate">{composeSubject || "Mensaje nuevo"}</span>
+            </div>
             <div className="flex gap-2 text-xs">
               <button onClick={(e) => { e.stopPropagation(); setComposeMin(!composeMin); }} className="px-1.5 py-0.5 rounded hover:bg-[var(--secondary)]" title="Minimizar">_</button>
               <button
@@ -9244,6 +9846,18 @@ export default function App() {
             {ctxMenu.mail.unread ? "📖 Marcar como leído" : "📩 Marcar como no leído"}
           </button>
           <button onClick={() => { createNoteFromMail(ctxMenu.mail); setCtxMenu(null); setCtxLabelOpen(false); }} className="w-full text-left px-3 py-2 hover:bg-amber-500/15 text-amber-500 font-semibold">📝 Crear Sticky Note...</button>
+          {ctxMenu.mail.uid > 0 && currentFolder !== "scheduled" && (
+            <button
+              onClick={() => {
+                openReminderModal(ctxMenu.mail);
+                setCtxMenu(null);
+                setCtxLabelOpen(false);
+              }}
+              className="w-full text-left px-3 py-2 hover:bg-red-500/15 text-red-400 font-semibold"
+            >
+              🔔 {reminderByKey.has(`${currentLabel || currentFolder}:${ctxMenu.mail.uid}`) ? "Editar recordatorio..." : "Recordatorio..."}
+            </button>
+          )}
           <button
             onClick={() => {
               openMeetingModal({
@@ -10272,6 +10886,187 @@ export default function App() {
           >
             ✕ Cancelar envío
           </button>
+        </div>
+      )}
+
+      {reminderModalMail && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setReminderModalMail(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[var(--card)] border border-[var(--border)] shadow-2xl overflow-hidden text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between gap-2 bg-[var(--sidebar)]/60">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-base">🔔</span>
+                <div className="min-w-0">
+                  <div className="font-bold text-sm text-[var(--foreground)]">Recordatorio de correo</div>
+                  <div className="text-[11px] text-[var(--muted-foreground)] truncate">
+                    {reminderModalMail.mail.subject || "(Sin asunto)"}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReminderModalMail(null)}
+                className="px-2 py-1 rounded hover:bg-[var(--secondary)] text-[var(--muted-foreground)]"
+                title="Cerrar (Esc)"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="p-4 space-y-3">
+              <div>
+                <div className="text-[11px] font-semibold text-[var(--muted-foreground)] mb-1.5">
+                  Opciones rápidas (horario laboral 08:30–18:30)
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {getSmartReminderPresets().map((p, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => saveMailReminder(p.tsSec)}
+                      className="px-2.5 py-2 rounded-lg border border-[var(--border)] bg-[var(--secondary)]/50 hover:bg-[var(--primary)]/15 hover:border-[var(--primary)] text-left flex items-center gap-1.5 transition font-medium"
+                    >
+                      <span>{p.icon}</span>
+                      <span className="truncate">{p.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-[var(--muted-foreground)] mb-1">
+                  Fecha y hora personalizada
+                </label>
+                <input
+                  type="datetime-local"
+                  value={reminderDtInput}
+                  onChange={(e) => setReminderDtInput(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--input)] border border-[var(--border)] text-xs text-[var(--foreground)] outline-none focus:border-[var(--primary)]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-[var(--muted-foreground)] mb-1">
+                  Nota opcional (qué hacer con este correo)
+                </label>
+                <input
+                  type="text"
+                  value={reminderNoteInput}
+                  onChange={(e) => setReminderNoteInput(e.target.value)}
+                  placeholder="Ej: Confirmar pago o responder presupuesto..."
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--input)] border border-[var(--border)] text-xs text-[var(--foreground)] outline-none focus:border-[var(--primary)]"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && reminderDtInput) {
+                      const ts = Math.floor(new Date(reminderDtInput).getTime() / 1000);
+                      if (Number.isFinite(ts) && ts > 0) saveMailReminder(ts);
+                    }
+                  }}
+                />
+              </div>
+            </div>
+            <div className="px-4 py-3 border-t border-[var(--border)] flex items-center justify-between gap-2 bg-[var(--sidebar)]/40">
+              {reminderByKey.has(`${reminderModalMail.folder}:${reminderModalMail.mail.uid}`) ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    removeMailReminder(reminderModalMail.folder, reminderModalMail.mail.uid);
+                    setReminderModalMail(null);
+                    notify("🗑️ Recordatorio quitado");
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg hover:bg-red-500/15 text-red-400 font-semibold"
+                >
+                  🗑️ Quitar recordatorio
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setReminderModalMail(null)}
+                  className="px-3 py-1.5 rounded-lg hover:bg-[var(--secondary)] text-[var(--muted-foreground)]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!reminderDtInput) return;
+                    const ts = Math.floor(new Date(reminderDtInput).getTime() / 1000);
+                    if (!Number.isFinite(ts) || ts <= 0) {
+                      notify("Fecha u hora inválida");
+                      return;
+                    }
+                    saveMailReminder(ts);
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-white font-semibold hover:brightness-110"
+                >
+                  🔔 Guardar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {dueReminders.length > 0 && (
+        <div
+          className="fixed bottom-14 right-4 z-[85] w-[92vw] max-w-sm rounded-2xl bg-[var(--card)] border-2 border-red-500 shadow-2xl p-3 text-xs"
+          style={{ boxShadow: "0 8px 28px rgba(239,68,68,0.32)" }}
+        >
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <div className="flex items-center gap-1.5 font-extrabold text-red-500 tracking-wide text-[11px]">
+              <span className="animate-pulse">🔔</span>
+              <span>RECORDATORIO DE CORREO</span>
+              {dueReminders.length > 1 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-red-500/15 text-red-400 font-bold">
+                  +{dueReminders.length - 1} pendientes
+                </span>
+              )}
+            </div>
+            <span className="text-[10px] text-[var(--muted-foreground)] font-mono">
+              {formatReminderShort(dueReminders[0].remindAt)}
+            </span>
+          </div>
+          <div className="font-bold text-[var(--foreground)] truncate">{dueReminders[0].subject}</div>
+          <div className="text-[11px] text-[var(--muted-foreground)] truncate">
+            {dueReminders[0].sender}
+          </div>
+          {dueReminders[0].note && (
+            <div className="mt-1.5 px-2 py-1 rounded bg-red-500/10 border border-red-500/25 text-[11px] text-[var(--foreground)]">
+              {dueReminders[0].note}
+            </div>
+          )}
+          <div className="mt-2.5 flex items-center justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => goToReminder(dueReminders[0])}
+              className="px-2.5 py-1 rounded-lg bg-[var(--primary)] text-white font-semibold hover:brightness-110"
+            >
+              👁️ Ir al correo
+            </button>
+            <button
+              type="button"
+              onClick={() => snoozeMailReminder(dueReminders[0], 15)}
+              className="px-2.5 py-1 rounded-lg bg-[var(--secondary)] hover:bg-[var(--secondary)]/80 font-semibold"
+            >
+              🔔 +15m
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                removeMailReminder(dueReminders[0].folder, dueReminders[0].uid);
+                notify("✓ Recordatorio completado");
+              }}
+              className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700"
+            >
+              ✓ Listo
+            </button>
+          </div>
         </div>
       )}
 

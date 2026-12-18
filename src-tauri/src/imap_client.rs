@@ -413,19 +413,21 @@ pub fn delete_emails_batch(cfg: &AccountConfig, source_folder: &str, uids: &[u32
     session
         .select(&resolved)
         .map_err(|e| format!("Error seleccionando '{resolved}': {e}"))?;
-    let uid_list = uids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
     let is_already_trash = source_folder == "trash"
         || trash_folder.as_deref() == Some(resolved.as_str());
-    if !is_already_trash {
-        if let Some(ref tf) = trash_folder {
-            let _ = session.uid_copy(&uid_list, &quote_imap_mailbox(tf));
-        } else if session.uid_copy(&uid_list, &quote_imap_mailbox("[Gmail]/Papelera")).is_err() {
-            let _ = session.uid_copy(&uid_list, &quote_imap_mailbox("[Gmail]/Trash"));
+    for chunk in uids.chunks(100) {
+        let uid_list = chunk.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
+        if !is_already_trash {
+            if let Some(ref tf) = trash_folder {
+                let _ = session.uid_copy(&uid_list, &quote_imap_mailbox(tf));
+            } else if session.uid_copy(&uid_list, &quote_imap_mailbox("[Gmail]/Papelera")).is_err() {
+                let _ = session.uid_copy(&uid_list, &quote_imap_mailbox("[Gmail]/Trash"));
+            }
         }
+        session
+            .uid_store(&uid_list, "+FLAGS (\\Deleted)")
+            .map_err(|e| e.to_string())?;
     }
-    session
-        .uid_store(&uid_list, "+FLAGS (\\Deleted)")
-        .map_err(|e| e.to_string())?;
     session.expunge().map_err(|e| e.to_string())?;
     let _ = session.logout();
     Ok(())
@@ -912,7 +914,7 @@ fn extract_parts(
     text_out: &mut String,
     html_out: &mut String,
     atts: &mut Vec<AttachmentMeta>,
-    inline_cids: &mut Vec<(String, String, Vec<u8>)>,
+    inline_cids: &mut Vec<(String, String, Vec<u8>, Option<String>)>,
 ) {
     let ctype = part.ctype.mimetype.to_lowercase();
     let disp = part.get_content_disposition();
@@ -929,23 +931,26 @@ fn extract_parts(
         .map(|s| s.trim().trim_matches('"').trim().to_string())
         .filter(|s| !s.is_empty());
 
-    // Check if this is an inline image with Content-ID
-    if ctype.starts_with("image/") && disp.disposition != mailparse::DispositionType::Attachment {
-        if let Some(cid_raw) = part.headers.get_first_value("Content-ID") {
-            let cid = cid_raw.trim().trim_matches(|c| c == '<' || c == '>').to_string();
-            if !cid.is_empty() {
-                if let Ok(raw_bytes) = part.get_body_raw() {
-                    inline_cids.push((cid, ctype.clone(), raw_bytes));
-                }
+    let is_explicit_att = disp.disposition == mailparse::DispositionType::Attachment;
+    let cid_opt = part
+        .headers
+        .get_first_value("Content-ID")
+        .map(|raw| raw.trim().trim_matches(|c| c == '<' || c == '>').to_string())
+        .filter(|s| !s.is_empty());
+
+    // Recolectar imágenes con Content-ID (tanto inline como las marcadas attachment por Outlook/ERPs)
+    if ctype.starts_with("image/") {
+        if let Some(ref cid) = cid_opt {
+            if let Ok(raw_bytes) = part.get_body_raw() {
+                let att_fname = if is_explicit_att { filename.clone() } else { None };
+                inline_cids.push((cid.clone(), ctype.clone(), raw_bytes, att_fname));
             }
         }
     }
 
-    let is_explicit_att = disp.disposition == mailparse::DispositionType::Attachment;
     if let Some(fname) = filename {
-        // Skip inline images that are embedded in HTML body via Content-ID unless explicitly attachment
-        let has_cid = part.headers.get_first_value("Content-ID").is_some();
-        if ctype.starts_with("image/") && !is_explicit_att && has_cid {
+        // Si es inline con Content-ID y no vino explícita como attachment, no duplicarla como adjunto
+        if ctype.starts_with("image/") && !is_explicit_att && cid_opt.is_some() {
             return;
         }
         let raw_bytes = part.get_body_raw().unwrap_or_default();
@@ -1100,12 +1105,41 @@ pub fn fetch_single_email(
     extract_parts(&parsed, &mut body_text, &mut body_html, &mut attachments, &mut inline_cids);
     if !body_html.is_empty() && !inline_cids.is_empty() {
         use base64::Engine;
-        for (cid, mime, bytes) in inline_cids {
+        let replace_ci = |haystack: &str, needle: &str, repl: &str| -> (String, bool) {
+            let h_low = haystack.to_lowercase();
+            let n_low = needle.to_lowercase();
+            if n_low.is_empty() || !h_low.contains(&n_low) {
+                return (haystack.to_string(), false);
+            }
+            let mut out = String::with_capacity(haystack.len());
+            let mut pos = 0;
+            while let Some(found) = h_low[pos..].find(&n_low) {
+                let abs = pos + found;
+                out.push_str(&haystack[pos..abs]);
+                out.push_str(repl);
+                pos = abs + n_low.len();
+            }
+            out.push_str(&haystack[pos..]);
+            (out, true)
+        };
+        for (cid, mime, bytes, att_fname) in inline_cids {
             let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
             let data_uri = format!("data:{mime};base64,{b64}");
-            body_html = body_html
-                .replace(&format!("cid:{cid}"), &data_uri)
-                .replace(&format!("CID:{cid}"), &data_uri);
+            let (next_html, matched1) = replace_ci(&body_html, &format!("cid:{cid}"), &data_uri);
+            let cid_pct = cid.replace('@', "%40");
+            let (next_html2, matched2) = if cid_pct != cid {
+                replace_ci(&next_html, &format!("cid:{cid_pct}"), &data_uri)
+            } else {
+                (next_html, false)
+            };
+            body_html = next_html2;
+            if (matched1 || matched2) {
+                if let Some(fname) = att_fname {
+                    if let Some(idx) = attachments.iter().position(|a| a.filename == fname) {
+                        attachments.remove(idx);
+                    }
+                }
+            }
         }
     }
     if body_text.is_empty() && !body_html.is_empty() {
