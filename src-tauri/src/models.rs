@@ -204,6 +204,8 @@ pub struct EmailRecord {
     pub attachments: Vec<AttachmentMeta>,
     #[serde(default)]
     pub has_attachments: bool,
+    #[serde(default)]
+    pub is_full: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

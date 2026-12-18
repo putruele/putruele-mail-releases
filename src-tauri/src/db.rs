@@ -227,14 +227,51 @@ pub fn save_config(cfg: &AccountConfig) -> Result<(), String> {
 
 pub fn save_emails_cache(folder: &str, items: &[EmailRecord]) -> Result<(), String> {
     let mut conn = init_db()?;
+    let mut existing_full: std::collections::HashMap<u32, EmailRecord> = std::collections::HashMap::new();
+    {
+        let mut stmt = conn
+            .prepare("SELECT uid, json FROM emails WHERE folder = ?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![folder], |row| {
+                let uid: u32 = row.get(0)?;
+                let json: String = row.get(1)?;
+                Ok((uid, json))
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows.flatten() {
+            if let Ok(rec) = serde_json::from_str::<EmailRecord>(&row.1) {
+                if rec.is_full {
+                    existing_full.insert(row.0, rec);
+                }
+            }
+        }
+    }
+
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM emails WHERE folder = ?1", params![folder])
         .map_err(|e| e.to_string())?;
     for item in items {
-        let json = serde_json::to_string(item).map_err(|e| e.to_string())?;
+        let mut to_save = item.clone();
+        if !to_save.is_full {
+            if let Some(old) = existing_full.get(&to_save.uid) {
+                to_save.body_text = old.body_text.clone();
+                to_save.body_html = old.body_html.clone();
+                to_save.attachments = old.attachments.clone();
+                to_save.has_attachments = old.has_attachments;
+                if to_save.snippet.is_empty() {
+                    to_save.snippet = old.snippet.clone();
+                }
+                if to_save.labels.is_empty() && !old.labels.is_empty() {
+                    to_save.labels = old.labels.clone();
+                }
+                to_save.is_full = true;
+            }
+        }
+        let json = serde_json::to_string(&to_save).map_err(|e| e.to_string())?;
         tx.execute(
             "INSERT OR REPLACE INTO emails (uid, folder, json, timestamp) VALUES (?1, ?2, ?3, ?4)",
-            params![item.uid, folder, json, item.timestamp],
+            params![to_save.uid, folder, json, to_save.timestamp],
         )
         .map_err(|e| e.to_string())?;
     }
@@ -244,10 +281,37 @@ pub fn save_emails_cache(folder: &str, items: &[EmailRecord]) -> Result<(), Stri
 
 pub fn upsert_single_email_cache(folder: &str, item: &EmailRecord) -> Result<(), String> {
     let conn = init_db()?;
-    let json = serde_json::to_string(item).map_err(|e| e.to_string())?;
+    let mut to_save = item.clone();
+    if !to_save.is_full {
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT json FROM emails WHERE folder = ?1 AND uid = ?2",
+                params![folder, to_save.uid],
+                |row| row.get(0),
+            )
+            .ok();
+        if let Some(json_str) = existing {
+            if let Ok(old) = serde_json::from_str::<EmailRecord>(&json_str) {
+                if old.is_full {
+                    to_save.body_text = old.body_text;
+                    to_save.body_html = old.body_html;
+                    to_save.attachments = old.attachments;
+                    to_save.has_attachments = old.has_attachments;
+                    if to_save.snippet.is_empty() {
+                        to_save.snippet = old.snippet;
+                    }
+                    if to_save.labels.is_empty() && !old.labels.is_empty() {
+                        to_save.labels = old.labels;
+                    }
+                    to_save.is_full = true;
+                }
+            }
+        }
+    }
+    let json = serde_json::to_string(&to_save).map_err(|e| e.to_string())?;
     conn.execute(
         "INSERT OR REPLACE INTO emails (uid, folder, json, timestamp) VALUES (?1, ?2, ?3, ?4)",
-        params![item.uid, folder, json, item.timestamp],
+        params![to_save.uid, folder, json, to_save.timestamp],
     )
     .map_err(|e| e.to_string())?;
     Ok(())

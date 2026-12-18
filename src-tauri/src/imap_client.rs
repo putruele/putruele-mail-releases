@@ -753,6 +753,7 @@ fn parse_fetched_message(msg: &imap::types::Fetch, folder: &str) -> Option<Email
         phishing_reasons,
         attachments,
         has_attachments: has_att,
+        is_full: false,
     })
 }
 
@@ -986,9 +987,14 @@ fn extract_parts(
             if let Ok(t) = part.get_body() {
                 *text_out = t;
             }
-        } else if ctype == "text/html" && html_out.is_empty() {
+        } else if ctype == "text/html" {
             if let Ok(h) = part.get_body() {
-                *html_out = h;
+                if html_out.is_empty() {
+                    *html_out = h;
+                } else if !h.trim().is_empty() {
+                    html_out.push_str("<hr style=\"border:none;border-top:1px solid rgba(148,163,184,0.3);margin:14px 0;\"/>");
+                    html_out.push_str(&h);
+                }
             }
         }
     } else {
@@ -1122,18 +1128,26 @@ pub fn fetch_single_email(
             out.push_str(&haystack[pos..]);
             (out, true)
         };
+        let html_low_check = body_html.to_lowercase();
         for (cid, mime, bytes, att_fname) in inline_cids {
+            let cid_low = cid.to_lowercase();
+            let cid_pct = cid.replace('@', "%40");
+            let cid_pct_low = cid_pct.to_lowercase();
+            if !html_low_check.contains(&format!("cid:{cid_low}"))
+                && !html_low_check.contains(&format!("cid:{cid_pct_low}"))
+            {
+                continue;
+            }
             let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
             let data_uri = format!("data:{mime};base64,{b64}");
             let (next_html, matched1) = replace_ci(&body_html, &format!("cid:{cid}"), &data_uri);
-            let cid_pct = cid.replace('@', "%40");
             let (next_html2, matched2) = if cid_pct != cid {
                 replace_ci(&next_html, &format!("cid:{cid_pct}"), &data_uri)
             } else {
                 (next_html, false)
             };
             body_html = next_html2;
-            if (matched1 || matched2) {
+            if matched1 || matched2 {
                 if let Some(fname) = att_fname {
                     if let Some(idx) = attachments.iter().position(|a| a.filename == fname) {
                         attachments.remove(idx);
@@ -1179,6 +1193,7 @@ pub fn fetch_single_email(
         phishing_reasons,
         attachments,
         has_attachments: has_att,
+        is_full: true,
     })
 }
 

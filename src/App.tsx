@@ -103,7 +103,7 @@ import { CasioCalculator } from "./components/CasioCalculator";
 import { SplashConstellationCanvas, HeaderSyncFlowCanvas } from "./components/AmbientAnimations";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.56";
+const APP_VERSION = "0.1.57";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -594,7 +594,8 @@ export default function App() {
     }
   })());
   const [initialSyncState, setInitialSyncState] = useState<{ pct: number; step: string } | null>(null);
-  const [loadingMailDetail, setLoadingMailDetail] = useState(false);
+  const [loadingMailUid, setLoadingMailUid] = useState<number | null>(null);
+  const loadingMailDetail = loadingMailUid !== null;
   const [newMailAlert, setNewMailAlert] = useState<{ count: number; sender: string; subject: string; uid: number } | null>(null);
   const [printingMail, setPrintingMail] = useState<EmailRecord | null>(null);
   const [userAvatarUrl, setUserAvatarUrl] = useState<string>("");
@@ -2969,8 +2970,8 @@ export default function App() {
         const nextUncached = emailsRef.current.find(
           (m) =>
             m.timestamp >= cutoffTs &&
-            !fullLoadedRef.current.has(`${activeFolder}:${m.uid}`) &&
-            !m.body_html
+            !m.is_full &&
+            !fullLoadedRef.current.has(`${activeFolder}:${m.uid}`)
         );
         const queue = [
           "sent",
@@ -2986,9 +2987,11 @@ export default function App() {
           setBgStatus(`🔄 2do plano: cacheando "${nextUncached.subject.slice(0, 28)}..."`);
           const full = await fetchEmailDetail(activeFolder, nextUncached.uid);
           fullLoadedRef.current.add(`${activeFolder}:${nextUncached.uid}`);
-          setEmails((prev) =>
-            prev.map((x) => (x.uid === nextUncached.uid ? { ...full, unread: x.unread } : x))
-          );
+          if (activeFolderRef.current === activeFolder) {
+            setEmails((prev) =>
+              prev.map((x) => (x.uid === nextUncached.uid ? { ...full, unread: x.unread } : x))
+            );
+          }
           return;
         }
 
@@ -3078,9 +3081,11 @@ export default function App() {
           setBgStatus(`🔄 2do plano: cacheando "${nextUncached.subject.slice(0, 28)}..."`);
           const full = await fetchEmailDetail(activeFolder, nextUncached.uid);
           fullLoadedRef.current.add(`${activeFolder}:${nextUncached.uid}`);
-          setEmails((prev) =>
-            prev.map((x) => (x.uid === nextUncached.uid ? { ...full, unread: x.unread } : x))
-          );
+          if (activeFolderRef.current === activeFolder) {
+            setEmails((prev) =>
+              prev.map((x) => (x.uid === nextUncached.uid ? { ...full, unread: x.unread } : x))
+            );
+          }
         }
       } catch {
         // Silencioso en segundo plano para no molestar al usuario
@@ -3182,9 +3187,9 @@ export default function App() {
       }
       setEmails((prev) =>
         items.map((item) => {
-          if (fullLoadedRef.current.has(`${targetFolder}:${item.uid}`)) {
-            const existing = prev.find((p) => p.uid === item.uid);
-            if (existing) return { ...existing, unread: item.unread, starred: item.starred };
+          const existing = prev.find((p) => p.uid === item.uid);
+          if (existing && (existing.is_full || fullLoadedRef.current.has(`${targetFolder}:${item.uid}`))) {
+            return { ...existing, unread: item.unread, starred: item.starred };
           }
           return item;
         })
@@ -3881,9 +3886,9 @@ export default function App() {
       }
     }
     const cacheKey = `${folder}:${mail.uid}`;
-    if (isTauri() && !fullLoadedRef.current.has(cacheKey)) {
+    if (isTauri() && !mail.is_full && !fullLoadedRef.current.has(cacheKey)) {
       try {
-        setLoadingMailDetail(true);
+        setLoadingMailUid(mail.uid);
         setProgressTask({ label: "Cargando contenido del correo...", pct: 60 });
         const full = await fetchEmailDetail(folder, mail.uid);
         fullLoadedRef.current.add(cacheKey);
@@ -3891,7 +3896,7 @@ export default function App() {
       } catch (e: any) {
         notify(`Error cargando contenido: ${e}`);
       } finally {
-        setLoadingMailDetail(false);
+        setLoadingMailUid((cur) => (cur === mail.uid ? null : cur));
         if (!syncingRef.current) setProgressTask(null);
       }
     }
@@ -3931,7 +3936,7 @@ export default function App() {
     }
     setEmails((prev) => prev.filter((x) => x.uid !== mail.uid));
     if (selectedUid === mail.uid) {
-      setReadingFull(false);
+      setReadingFullSafe(false);
     }
     if (isTauri()) {
       setProgressTask({ label: "Moviendo a Recibidos en Gmail...", pct: 60 });
@@ -4137,7 +4142,7 @@ export default function App() {
     try {
       for (let idx = 0; idx < targets.length; idx++) {
         let mail = targets[idx];
-        if (isTauri() && !fullLoadedRef.current.has(`${folder}:${mail.uid}`) && !mail.body_html) {
+        if (isTauri() && !mail.is_full && !fullLoadedRef.current.has(`${folder}:${mail.uid}`)) {
           try {
             mail = await fetchEmailDetail(folder, mail.uid);
           } catch {
@@ -4247,7 +4252,7 @@ export default function App() {
   async function attachEmailToCompose(mail: EmailRecord) {
     const folder = currentLabel || currentFolder;
     let fullMail = mail;
-    if (isTauri() && !fullLoadedRef.current.has(`${folder}:${mail.uid}`) && !mail.body_html) {
+    if (isTauri() && !mail.is_full && !fullLoadedRef.current.has(`${folder}:${mail.uid}`)) {
       try {
         setProgressTask({ label: `Cargando correo "${mail.subject.slice(0, 28)}"...`, pct: 30 });
         fullMail = await fetchEmailDetail(folder, mail.uid);
@@ -7671,7 +7676,7 @@ export default function App() {
                   </div>
                   {(() => {
                     const cacheKey = `${currentLabel || currentFolder}:${selectedMail.uid}`;
-                    if (loadingMailDetail && !selectedMail.body_html && !fullLoadedRef.current.has(cacheKey)) {
+                    if (loadingMailUid === selectedMail.uid && !selectedMail.is_full && !fullLoadedRef.current.has(cacheKey)) {
                       return (
                         <div className="flex flex-col items-center justify-center py-14 gap-4">
                           <div className="relative w-14 h-14">

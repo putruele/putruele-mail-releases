@@ -139,6 +139,7 @@ export interface EmailRecord {
   phishing_reasons: string[];
   attachments: AttachmentMeta[];
   has_attachments?: boolean;
+  is_full?: boolean;
   checked?: boolean;
 }
 
