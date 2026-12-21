@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Manual Completo — Putruele Mail v0.1.57</title>
+  <title>Manual Completo — Putruele Mail v0.1.58</title>
   <style>
     :root {
       --bg: #0b1120;
@@ -963,6 +963,10 @@
         <div class="card">
           <h3>🖼️ Imágenes pegadas y caché completo persistente (v0.1.57)</h3>
           <p>Se agrega el indicador <code>is_full</code> en la base local para que las sincronizaciones rápidas nunca sobrescriban correos completos ya descargados, se optimiza el incrustado de imágenes <code>cid:</code> (bancos/Outlook) y partes HTML múltiples en reenvíos, y se evita que descargas simultáneas apaguen el spinner de otro correo.</p>
+        </div>
+        <div class="card">
+          <h3>⚡ Optimización de tráfico del Chat en Supabase (v0.1.58)</h3>
+          <p>Reducción drástica del consumo de <em>egress</em> en Putruele Chat: consultas incrementales (solo mensajes nuevos con cursor codificado y deduplicación por <code>id</code>), pausa automática cuando la pestaña Chat está oculta o minimizada, carga de usuarios/canales cada 2 minutos, chequeo liviano de mensajes borrados cada 60 s y caché de 7 días para adjuntos en Storage.</p>
         </div>
       </div>
     </section>

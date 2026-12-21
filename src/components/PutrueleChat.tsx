@@ -258,6 +258,9 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
   activeChannelRef.current = activeChannelId;
   const isVisibleRef = useRef(isVisible);
   isVisibleRef.current = isVisible;
+  const activeLastTsRef = useRef<string>("");
+  const lastMetaFetchRef = useRef<number>(0);
+  const channelsCacheRef = useRef<ChatChannel[]>([]);
   const supaSessionRef = useRef(supaSession);
   supaSessionRef.current = supaSession;
 
@@ -459,9 +462,20 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
       }
     };
     heartbeat();
-    const iv = setInterval(heartbeat, 25000);
+    let lastBeat = Date.now();
+    const iv = setInterval(() => {
+      const elapsed = Date.now() - lastBeat;
+      const minMs = isVisibleRef.current && !document.hidden ? 25000 : 60000;
+      if (elapsed >= minMs) {
+        lastBeat = Date.now();
+        heartbeat();
+      }
+    }, 15000);
     const onWake = () => {
-      if (!document.hidden) heartbeat();
+      if (!document.hidden) {
+        lastBeat = Date.now();
+        heartbeat();
+      }
     };
     window.addEventListener("focus", onWake);
     document.addEventListener("visibilitychange", onWake);
@@ -473,52 +487,104 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
     };
   }, [configured, supaUrl, supaKey, myEmail, myName, supaSession?.access_token]);
 
-  // Poll users, channels, and recent messages
+  // Poll users/channels (every 120s) and incremental recent messages (8s visible / 30s hidden)
   useEffect(() => {
     if (!configured) return;
     let cancelled = false;
-    const poll = async () => {
+    let initialDone = false;
+    let pollCursor = lastSeenMsgTsRef.current || "";
+    let lastPollAt = 0;
+
+    const isChannelForMe = (channelId: string, allChannels: ChatChannel[]): boolean => {
+      if (!channelId) return false;
+      if (channelId.startsWith("dm:")) {
+        const parts = channelId.slice(3).toLowerCase().split("__");
+        return parts.includes(myEmail);
+      }
+      const ch = allChannels.find((c) => c.id === channelId);
+      if (!ch) return false;
+      if (ch.is_dm) {
+        return (ch.participants || []).map((p) => p.toLowerCase()).includes(myEmail);
+      }
+      return (
+        !ch.participants ||
+        ch.participants.length === 0 ||
+        ch.participants.map((p) => p.toLowerCase()).includes(myEmail)
+      );
+    };
+
+    const poll = async (forceMeta = false) => {
+      if (cancelled) return;
+      lastPollAt = Date.now();
       try {
-        const [uData, cData, recentMsgs] = await Promise.all([
-          supaFetch("chat_users?select=*&order=name.asc"),
-          supaFetch("chat_channels?select=*&order=created_at.asc"),
-          supaFetch("chat_messages?select=*&order=created_at.desc&limit=80"),
-        ]);
-        if (cancelled) return;
-        const allowedUsers = ((uData || []) as ChatUser[]).filter((u) =>
-          isEmailAllowed(u.email, config.chat_allowed_domains || "", config.chat_allowed_emails || "")
-        );
-        const allChannels = (cData || []) as ChatChannel[];
-        setUsers(allowedUsers);
-        setChannels(allChannels);
+        const needMeta =
+          forceMeta ||
+          lastMetaFetchRef.current === 0 ||
+          Date.now() - lastMetaFetchRef.current >= 120_000;
 
-        const isChannelForMe = (channelId: string): boolean => {
-          if (!channelId) return false;
-          if (channelId.startsWith("dm:")) {
-            const parts = channelId.slice(3).toLowerCase().split("__");
-            return parts.includes(myEmail);
-          }
-          const ch = allChannels.find((c) => c.id === channelId);
-          if (!ch) return false;
-          if (ch.is_dm) {
-            return (ch.participants || []).map((p) => p.toLowerCase()).includes(myEmail);
-          }
-          return (
-            !ch.participants ||
-            ch.participants.length === 0 ||
-            ch.participants.map((p) => p.toLowerCase()).includes(myEmail)
+        let allChannels = channelsCacheRef.current;
+        if (needMeta) {
+          const [uData, cData] = await Promise.all([
+            supaFetch("chat_users?select=*&order=name.asc"),
+            supaFetch("chat_channels?select=*&order=created_at.asc"),
+          ]);
+          if (cancelled) return;
+          lastMetaFetchRef.current = Date.now();
+          const allowedUsers = ((uData || []) as ChatUser[]).filter((u) =>
+            isEmailAllowed(u.email, config.chat_allowed_domains || "", config.chat_allowed_emails || "")
           );
-        };
-
-        const recent = ((recentMsgs || []) as ChatMessage[]).filter((m) => isChannelForMe(m.channel_id));
-        const latestMap: Record<string, ChatMessage> = {};
-        for (const m of recent) {
-          if (!latestMap[m.channel_id]) latestMap[m.channel_id] = m;
+          allChannels = (cData || []) as ChatChannel[];
+          channelsCacheRef.current = allChannels;
+          setUsers(allowedUsers);
+          setChannels(allChannels);
         }
-        setLastMsgByChannel(latestMap);
 
-        // Detect newly arrived messages from others in my channels/DMs only
-        const newestIncoming = recent
+        const msgFields = "id,channel_id,sender_email,sender_name,body,created_at";
+        const msgQuery =
+          !initialDone || !pollCursor
+            ? `chat_messages?select=${msgFields}&order=created_at.desc&limit=40`
+            : `chat_messages?select=${msgFields}&created_at=gt.${encodeURIComponent(pollCursor)}&order=created_at.asc&limit=50`;
+
+        const recentMsgs = (await supaFetch(msgQuery)) as ChatMessage[];
+        if (cancelled) return;
+        const rows = recentMsgs || [];
+
+        if (!initialDone) {
+          initialDone = true;
+          const latestMap: Record<string, ChatMessage> = {};
+          for (const m of rows) {
+            if (isChannelForMe(m.channel_id, allChannels) && !latestMap[m.channel_id]) {
+              latestMap[m.channel_id] = m;
+            }
+          }
+          if (Object.keys(latestMap).length > 0) {
+            setLastMsgByChannel((prev) => ({ ...latestMap, ...prev }));
+          }
+          if (rows.length > 0 && rows[0].created_at > pollCursor) {
+            pollCursor = rows[0].created_at;
+          }
+          return;
+        }
+
+        if (rows.length === 0) return;
+        const newestTs = rows[rows.length - 1].created_at;
+        if (newestTs > pollCursor) pollCursor = newestTs;
+
+        const relevant = rows.filter((m) => isChannelForMe(m.channel_id, allChannels));
+        if (relevant.length === 0) return;
+
+        setLastMsgByChannel((prev) => {
+          const next = { ...prev };
+          for (const m of relevant) {
+            const cur = next[m.channel_id];
+            if (!cur || m.created_at >= cur.created_at) {
+              next[m.channel_id] = m;
+            }
+          }
+          return next;
+        });
+
+        const newestIncoming = relevant
           .filter((m) => m.sender_email.toLowerCase() !== myEmail && m.created_at > lastSeenMsgTsRef.current)
           .sort((a, b) => a.created_at.localeCompare(b.created_at));
         if (newestIncoming.length > 0) {
@@ -542,11 +608,27 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
         // silent retry next tick
       }
     };
-    poll();
-    const iv = setInterval(poll, 3000);
+
+    poll(false);
+    const iv = setInterval(() => {
+      const elapsed = Date.now() - lastPollAt;
+      const minMs = isVisibleRef.current && !document.hidden ? 8000 : 30000;
+      if (elapsed >= minMs) {
+        poll(false);
+      }
+    }, 4000);
+    const onWake = () => {
+      if (!document.hidden && Date.now() - lastPollAt >= 5000) {
+        poll(false);
+      }
+    };
+    window.addEventListener("focus", onWake);
+    document.addEventListener("visibilitychange", onWake);
     return () => {
       cancelled = true;
       clearInterval(iv);
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
     };
   }, [configured, supaUrl, supaKey, myEmail, config.chat_allowed_domains, config.chat_allowed_emails, supaSession?.access_token]);
 
@@ -564,29 +646,99 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
     });
   }, [isVisible, activeChannelId, myEmail]);
 
-  // Load active channel messages
+  // Load active channel messages: full fetch once per channel, then incremental delta when visible
   useEffect(() => {
+    activeLastTsRef.current = "";
     if (!configured || !activeChannelId) return;
     let cancelled = false;
-    const loadActive = async () => {
+    const chId = activeChannelId;
+
+    const loadFull = async () => {
       try {
         const data = (await supaFetch(
-          `chat_messages?channel_id=eq.${encodeURIComponent(activeChannelId)}&select=*&order=created_at.desc&limit=150`
+          `chat_messages?channel_id=eq.${encodeURIComponent(chId)}&select=*&order=created_at.desc&limit=150`
         )) as ChatMessage[];
-        if (!cancelled && data) {
-          setMessages([...data].reverse());
+        if (!cancelled && activeChannelRef.current === chId && data) {
+          const asc = [...data].reverse();
+          setMessages(asc);
+          if (asc.length > 0) {
+            activeLastTsRef.current = asc[asc.length - 1].created_at;
+          }
         }
       } catch {
         // ignore
       }
     };
-    loadActive();
-    const iv = setInterval(loadActive, 2200);
+
+    loadFull();
+    return () => {
+      cancelled = true;
+    };
+  }, [configured, supaUrl, supaKey, activeChannelId]);
+
+  useEffect(() => {
+    if (!configured || !activeChannelId || !isVisible) return;
+    let cancelled = false;
+    const chId = activeChannelId;
+    let lastDeleteSyncAt = Date.now();
+
+    const loadDelta = async () => {
+      if (cancelled || !isVisibleRef.current || document.hidden) return;
+      try {
+        if (!activeLastTsRef.current) {
+          const data = (await supaFetch(
+            `chat_messages?channel_id=eq.${encodeURIComponent(chId)}&select=*&order=created_at.desc&limit=150`
+          )) as ChatMessage[];
+          if (!cancelled && activeChannelRef.current === chId && data) {
+            const asc = [...data].reverse();
+            setMessages(asc);
+            if (asc.length > 0) activeLastTsRef.current = asc[asc.length - 1].created_at;
+          }
+          return;
+        }
+        const since = activeLastTsRef.current;
+        const fresh = (await supaFetch(
+          `chat_messages?channel_id=eq.${encodeURIComponent(chId)}&created_at=gt.${encodeURIComponent(since)}&select=*&order=created_at.asc&limit=100`
+        )) as ChatMessage[];
+        if (!cancelled && activeChannelRef.current === chId && fresh && fresh.length > 0) {
+          const latestTs = fresh[fresh.length - 1].created_at;
+          if (latestTs > activeLastTsRef.current) {
+            activeLastTsRef.current = latestTs;
+          }
+          setMessages((prev) => {
+            const existingIds = new Set(prev.map((x) => x.id));
+            const toAdd = fresh.filter((m) => !existingIds.has(m.id));
+            if (toAdd.length === 0) return prev;
+            return [...prev, ...toAdd];
+          });
+        }
+
+        // Lightweight deletion check every 60s (IDs only, ~5 KB)
+        if (Date.now() - lastDeleteSyncAt >= 60_000) {
+          lastDeleteSyncAt = Date.now();
+          const ids = (await supaFetch(
+            `chat_messages?channel_id=eq.${encodeURIComponent(chId)}&select=id&order=created_at.desc&limit=150`
+          )) as { id: string }[];
+          if (!cancelled && activeChannelRef.current === chId && ids) {
+            const idSet = new Set(ids.map((r) => r.id));
+            setMessages((prev) => {
+              const filtered = prev.filter((m) => idSet.has(m.id));
+              return filtered.length === prev.length ? prev : filtered;
+            });
+          }
+        }
+      } catch {
+        // ignore
+      }
+    };
+
+    loadDelta();
+    const iv = setInterval(loadDelta, 5000);
     return () => {
       cancelled = true;
       clearInterval(iv);
     };
-  }, [configured, supaUrl, supaKey, activeChannelId]);
+  }, [configured, supaUrl, supaKey, activeChannelId, isVisible]);
 
   useEffect(() => {
     const total = Object.values(unreadByChannel).reduce((a, b) => a + b, 0);
@@ -658,6 +810,7 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
             apikey: supaKey,
             Authorization: `Bearer ${supaKey}`,
             "Content-Type": fileSnapshot.file.type || "application/octet-stream",
+            "cache-control": "604800",
             "x-upsert": "true",
           },
           body: fileSnapshot.file,
@@ -688,8 +841,12 @@ export const PutrueleChat: React.FC<PutrueleChatProps> = ({
         }),
       })) as ChatMessage[];
       if (inserted && inserted[0]) {
-        setMessages((prev) => [...prev, inserted[0]]);
-        setLastMsgByChannel((prev) => ({ ...prev, [activeChannelId]: inserted[0] }));
+        const msg = inserted[0];
+        if (msg.created_at > activeLastTsRef.current) {
+          activeLastTsRef.current = msg.created_at;
+        }
+        setMessages((prev) => (prev.some((x) => x.id === msg.id) ? prev : [...prev, msg]));
+        setLastMsgByChannel((prev) => ({ ...prev, [activeChannelId]: msg }));
       }
       supaFetch("chat_users?on_conflict=email", {
         method: "POST",
