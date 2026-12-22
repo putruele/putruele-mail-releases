@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Manual Completo — Putruele Mail v0.1.58</title>
+  <title>Manual Completo — Putruele Mail v0.1.59</title>
   <style>
     :root {
       --bg: #0b1120;
@@ -967,6 +967,10 @@
         <div class="card">
           <h3>⚡ Optimización de tráfico del Chat en Supabase (v0.1.58)</h3>
           <p>Reducción drástica del consumo de <em>egress</em> en Putruele Chat: consultas incrementales (solo mensajes nuevos con cursor codificado y deduplicación por <code>id</code>), pausa automática cuando la pestaña Chat está oculta o minimizada, carga de usuarios/canales cada 2 minutos, chequeo liviano de mensajes borrados cada 60 s y caché de 7 días para adjuntos en Storage.</p>
+        </div>
+        <div class="card">
+          <h3>🎨 Hoja blanca en Redactar/Lectura, Volver flotante y Borradores HTML (v0.1.59)</h3>
+          <p>El botón <strong>← Volver a la lista</strong> ahora es una píldora flotante fija con el color del tema (Opción B), tanto <strong>Redactar</strong> como los correos <strong>HTML en Lectura</strong> usan hoja blanca con enlaces/citas legibles en los 9 temas, y los <strong>Borradores</strong> ahora conservan imágenes pegadas, firma y formato HTML (con aviso si superan el límite local de ~5 MB).</p>
         </div>
       </div>
     </section>

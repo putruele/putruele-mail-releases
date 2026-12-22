@@ -103,7 +103,7 @@ import { CasioCalculator } from "./components/CasioCalculator";
 import { SplashConstellationCanvas, HeaderSyncFlowCanvas } from "./components/AmbientAnimations";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.58";
+const APP_VERSION = "0.1.59";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -1489,9 +1489,12 @@ export default function App() {
     bcc: string;
     subject: string;
     body: string;
+    bodyHtml?: string;
     files: { filename: string; content_base64: string; content_type: string; size: number }[];
     updatedAt: number;
   };
+  const composeInitialHtmlRef = useRef<string>("");
+  const draftQuotaWarnedRef = useRef<boolean>(false);
   const [localDrafts, setLocalDrafts] = useState<LocalDraft[]>(() => {
     try {
       return JSON.parse(localStorage.getItem("pm_drafts") || "[]");
@@ -1504,19 +1507,26 @@ export default function App() {
   useEffect(() => {
     try {
       localStorage.setItem("pm_drafts", JSON.stringify(localDrafts));
+      draftQuotaWarnedRef.current = false;
     } catch {
-      // ignore storage quota errors
+      if (!draftQuotaWarnedRef.current) {
+        draftQuotaWarnedRef.current = true;
+        notify("⚠️ Un borrador tiene imágenes muy pesadas y superó el límite de guardado local (~5 MB)");
+      }
     }
   }, [localDrafts]);
 
   useEffect(() => {
     if (!composeOpen) return;
+    const htmlNow = composeEditorRef.current?.innerHTML ?? composeBodyHtml;
+    const hasUserImg = htmlNow.includes("<img") && htmlNow !== composeInitialHtmlRef.current;
     const hasContent =
       composeTo.trim() ||
       composeCc.trim() ||
       composeBcc.trim() ||
       composeSubject.trim() ||
       composeBody.trim() ||
+      hasUserImg ||
       composeFiles.length > 0;
     if (!hasContent) return;
     const draftId = activeDraftId ?? Date.now();
@@ -1529,13 +1539,14 @@ export default function App() {
         bcc: composeBcc,
         subject: composeSubject,
         body: composeBody,
+        bodyHtml: htmlNow,
         files: composeFiles,
         updatedAt: Math.floor(Date.now() / 1000),
       };
       const exists = prev.some((d) => d.id === draftId);
       return exists ? prev.map((d) => (d.id === draftId ? nextDraft : d)) : [nextDraft, ...prev];
     });
-  }, [composeOpen, composeTo, composeCc, composeBcc, composeSubject, composeBody, composeFiles]);
+  }, [composeOpen, composeTo, composeCc, composeBcc, composeSubject, composeBody, composeBodyHtml, composeFiles]);
 
   function textToBasicHtml(text: string): string {
     return text
@@ -1582,18 +1593,18 @@ export default function App() {
     const isReplyOrFwd = /^(re|rv|fwd?):/i.test(subject.trim());
     const sigId = isReplyOrFwd ? config.sig_reply_id : config.sig_new_id;
     const sigHtml = getSignatureHtmlById(sigId);
-    if (bodyHtmlOverride !== undefined) {
-      setComposeBodyHtml(
-        sigHtml
+    const nextInitialHtml =
+      bodyHtmlOverride !== undefined
+        ? sigHtml
           ? `<div data-reply-head="1"><br></div>${sigHtml}<br><br>${bodyHtmlOverride}`
           : `<div data-reply-head="1"><br></div><br>${bodyHtmlOverride}`
-      );
-    } else {
-      const initialHtml = body ? textToBasicHtml(body) : "";
-      setComposeBodyHtml(
-        sigHtml ? `${initialHtml}<br><br>${sigHtml}` : initialHtml
-      );
-    }
+        : sigHtml
+        ? `${body ? textToBasicHtml(body) : ""}<br><br>${sigHtml}`
+        : body
+        ? textToBasicHtml(body)
+        : "";
+    composeInitialHtmlRef.current = nextInitialHtml;
+    setComposeBodyHtml(nextInitialHtml);
     composeSeedRef.current += 1;
     setComposeSeed(composeSeedRef.current);
     setComposeFiles([]);
@@ -3865,7 +3876,8 @@ export default function App() {
         setShowBcc(Boolean(draft.bcc));
         setComposeSubject(draft.subject);
         setComposeBody(draft.body);
-        setComposeBodyHtml(draft.body ? textToBasicHtml(draft.body) : "");
+        composeInitialHtmlRef.current = "";
+        setComposeBodyHtml(draft.bodyHtml || (draft.body ? textToBasicHtml(draft.body) : ""));
         composeSeedRef.current += 1;
         setComposeSeed(composeSeedRef.current);
         setComposeFiles(draft.files);
@@ -7527,15 +7539,18 @@ export default function App() {
             {selectedMail && (layoutMode !== "gmail" || readingFull) && (
               <section className="flex-1 min-h-0 min-w-0 bg-[var(--background)] overflow-y-auto p-5">
                 {readingFull && (
-                  <button
-                    onClick={() => {
-                      if (Date.now() - openedFullAtRef.current < 350) return;
-                      setReadingFullSafe(false);
-                    }}
-                    className="mb-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)] text-xs font-medium"
-                  >
-                    ← Volver a la lista
-                  </button>
+                  <div className="sticky top-0 z-20 -mx-5 -mt-5 px-5 pt-3 pb-2 pointer-events-none">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (Date.now() - openedFullAtRef.current < 350) return;
+                        setReadingFullSafe(false);
+                      }}
+                      className="pointer-events-auto inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-white/15 bg-[var(--primary)] text-[var(--primary-foreground)] hover:brightness-110 text-xs font-bold shadow-lg transition cursor-pointer"
+                    >
+                      ← Volver a la lista
+                    </button>
+                  </div>
                 )}
                 <div className="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-4">
                   {isSuspicious(selectedMail) && (
@@ -7702,7 +7717,7 @@ export default function App() {
                     if (hasContent) {
                       return (
                         <div
-                          className="text-sm leading-relaxed overflow-x-auto [&_img]:max-w-full [&_img]:h-auto [&_img]:rounded [&_img]:my-2 [&_a]:text-[var(--link)] [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--border)] [&_blockquote]:pl-3 [&_blockquote]:text-[var(--muted-foreground)]"
+                          className="rounded-lg bg-white text-[#18181b] p-4 border border-black/10 text-sm leading-relaxed overflow-x-auto [&_img]:max-w-full [&_img]:h-auto [&_img]:rounded [&_img]:my-2 [&_a]:text-[#0f6cbd] [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-slate-300 [&_blockquote]:pl-3 [&_blockquote]:text-slate-600"
                           dangerouslySetInnerHTML={{ __html: safeHtml }}
                         />
                       );
@@ -8734,7 +8749,7 @@ export default function App() {
                 )}
               </div>
               <div
-                className="flex-1 min-h-0 p-4 overflow-y-auto"
+                className="flex-1 min-h-0 p-4 overflow-y-auto bg-white text-[#18181b]"
                 onClick={() => composeEditorRef.current?.focus()}
               >
                 <div
@@ -8768,7 +8783,7 @@ export default function App() {
                     saveEditorSelection();
                   }}
                   data-placeholder="Escribí tu mensaje o arrastrá archivos aquí..."
-                  className="min-h-full w-full bg-transparent text-sm focus:outline-none leading-relaxed [&_img]:max-w-full [&_img]:h-auto [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--border)] [&_blockquote]:pl-3 [&_blockquote]:text-[var(--muted-foreground)] [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 empty:before:content-[attr(data-placeholder)] empty:before:text-[var(--muted-foreground)]"
+                  className="min-h-full w-full bg-transparent text-sm text-[#18181b] focus:outline-none leading-relaxed [&_img]:max-w-full [&_img]:h-auto [&_a]:text-[#0f6cbd] [&_blockquote]:border-l-2 [&_blockquote]:border-slate-300 [&_blockquote]:pl-3 [&_blockquote]:text-slate-600 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 empty:before:content-[attr(data-placeholder)] empty:before:text-slate-400"
                 />
               </div>
               {composeFiles.length > 0 && (
