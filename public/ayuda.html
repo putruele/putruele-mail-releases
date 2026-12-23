@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Manual Completo — Putruele Mail v0.1.60</title>
+  <title>Manual Completo — Putruele Mail v0.1.61</title>
   <style>
     :root {
       --bg: #0b1120;
@@ -975,6 +975,10 @@
         <div class="card">
           <h3>📁 Mover varios correos a la vez por lote (v0.1.60)</h3>
           <p>Seleccioná varios correos y movelos todos juntos a cualquier carpeta o etiqueta: desde el nuevo botón <strong>📁 Mover a...</strong> en la barra superior, desde el menú contextual (<strong>clic derecho → Mover (N) a etiqueta</strong>) o <strong>arrastrando</strong> cualquiera de los seleccionados hacia una carpeta/etiqueta del panel izquierdo. Se ejecuta en una sola sesión IMAP por lotes de 100, con protección contra mover a la misma carpeta y aviso si había recordatorios 🔔 activos.</p>
+        </div>
+        <div class="card">
+          <h3>🛡️ Protección total de borradores al enviar (v0.1.61)</h3>
+          <p>El borrador ya <strong>no se elimina</strong> hasta que SMTP confirma el envío (o queda en Bandeja de Salida). Se validan todas las direcciones de <em>Para</em>, <em>CC</em> y <em>CCO</em> antes de iniciar la cuenta regresiva, se evita pisar un envío en curso, se conserva la cuenta SMTP elegida al cancelar o reintentar, y ante cualquier rechazo SMTP el mensaje se preserva intacto en Borradores (reabriendo Redactar automáticamente si estaba cerrado) con una alerta clara.</p>
         </div>
       </div>
     </section>

@@ -104,7 +104,7 @@ import { CasioCalculator } from "./components/CasioCalculator";
 import { SplashConstellationCanvas, HeaderSyncFlowCanvas } from "./components/AmbientAnimations";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.60";
+const APP_VERSION = "0.1.61";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -1411,13 +1411,17 @@ export default function App() {
       body: string;
       body_html?: string;
       attachments: { filename: string; content_base64: string; content_type: string }[];
+      smtp_account_id?: string;
     };
+    draftId: number | null;
     rawBody: string;
     rawHtml: string;
     files: typeof composeFiles;
     secondsLeft: number;
   } | null>(null);
   const pendingSendTimerRef = useRef<number | null>(null);
+  const composeOpenRef = useRef<boolean>(false);
+  composeOpenRef.current = composeOpen;
   const notifiedIcsRef = useRef<Set<string>>(new Set());
   const [showColorPicker, setShowColorPicker] = useState(false);
   const [activeTextColor, setActiveTextColor] = useState("#111827");
@@ -4601,15 +4605,112 @@ export default function App() {
     }
   }
 
-  async function executePendingSend(req: {
-    to: string;
-    cc: string;
-    bcc: string;
-    subject: string;
-    body: string;
-    body_html?: string;
-    attachments: { filename: string; content_base64: string; content_type: string }[];
+  function clearAndCloseComposeOnly() {
+    setActiveDraftId(null);
+    setComposeTo("");
+    setComposeCc("");
+    setComposeBcc("");
+    setComposeSubject("");
+    setComposeBody("");
+    setComposeBodyHtml("");
+    composeInitialHtmlRef.current = "";
+    composeSeedRef.current += 1;
+    setComposeSeed(composeSeedRef.current);
+    setComposeFiles([]);
+    setComposeIsReplyAll(false);
+    setComposeOpen(false);
+  }
+
+  function restoreComposeFromSnapshot(ps: {
+    req: {
+      to: string;
+      cc: string;
+      bcc: string;
+      subject: string;
+      smtp_account_id?: string;
+    };
+    draftId: number | null;
+    rawBody: string;
+    rawHtml: string;
+    files: typeof composeFiles;
   }) {
+    setActiveDraftId(ps.draftId);
+    setComposeTo(ps.req.to);
+    setComposeCc(ps.req.cc);
+    setComposeBcc(ps.req.bcc);
+    if (ps.req.cc) setShowCc(true);
+    if (ps.req.bcc) setShowBcc(true);
+    setComposeSmtpAccountId(ps.req.smtp_account_id || "");
+    setComposeSubject(ps.req.subject === "(Sin asunto)" ? "" : ps.req.subject);
+    setComposeBody(ps.rawBody);
+    composeInitialHtmlRef.current = "";
+    setComposeBodyHtml(ps.rawHtml);
+    composeSeedRef.current += 1;
+    setComposeSeed(composeSeedRef.current);
+    setComposeFiles(ps.files);
+    setComposeMin(false);
+    setComposeOpen(true);
+  }
+
+  function findInvalidRecipient(raw: string): string | null {
+    const parts = raw
+      .split(/[;,]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const simpleEmailRe = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+    const namedEmailRe = /^[^<>]+<\s*([^\s@<>]+@[^\s@<>]+\.[^\s@<>]+)\s*>$/;
+    for (const part of parts) {
+      if (simpleEmailRe.test(part)) continue;
+      const m = part.match(namedEmailRe);
+      if (m && simpleEmailRe.test(m[1])) continue;
+      return part;
+    }
+    return null;
+  }
+
+  async function executePendingSend(
+    req: {
+      to: string;
+      cc: string;
+      bcc: string;
+      subject: string;
+      body: string;
+      body_html?: string;
+      attachments: { filename: string; content_base64: string; content_type: string }[];
+      smtp_account_id?: string;
+    },
+    snapshot: {
+      draftId: number | null;
+      rawBody: string;
+      rawHtml: string;
+      files: typeof composeFiles;
+    }
+  ) {
+    const removeDraftIfAny = () => {
+      if (snapshot.draftId !== null) {
+        setLocalDrafts((prev) => prev.filter((d) => d.id !== snapshot.draftId));
+      }
+    };
+
+    const ensureDraftSaved = () => {
+      if (snapshot.draftId === null) return;
+      const draftRec: LocalDraft = {
+        id: snapshot.draftId,
+        to: req.to,
+        cc: req.cc,
+        bcc: req.bcc,
+        subject: req.subject === "(Sin asunto)" ? "" : req.subject,
+        body: snapshot.rawBody,
+        bodyHtml: snapshot.rawHtml,
+        files: snapshot.files,
+        updatedAt: Math.floor(Date.now() / 1000),
+      };
+      setLocalDrafts((prev) => {
+        const exists = prev.some((d) => d.id === draftRec.id);
+        return exists ? prev.map((d) => (d.id === draftRec.id ? draftRec : d)) : [draftRec, ...prev];
+      });
+    };
+
     if (offlineMode || !navigator.onLine) {
       const item: OutboxItem = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -4620,6 +4721,7 @@ export default function App() {
         await enqueueOutbox(item).catch(() => {});
       }
       setOutboxItems((prev) => [...prev, item]);
+      removeDraftIfAny();
       notify("📤 Sin conexión: correo guardado en Bandeja de Salida. Se enviará al reconectar.");
       return;
     }
@@ -4632,6 +4734,7 @@ export default function App() {
       if (isTauri()) {
         await sendEmail(req);
       }
+      removeDraftIfAny();
       setProgressTask({ label: "Guardando copia en [Gmail]/Enviados...", pct: 100 });
       loadLocalContacts().then(setContacts).catch(() => {});
       notify("✓ Enviado por Allytech SMTP y guardado en [Gmail]/Enviados");
@@ -4650,9 +4753,29 @@ export default function App() {
           await enqueueOutbox(item).catch(() => {});
         }
         setOutboxItems((prev) => [...prev, item]);
+        removeDraftIfAny();
         notify("📤 Corte de red: correo guardado en Bandeja de Salida para reenvío automático.");
       } else {
-        notify(`Error enviando: ${e}`);
+        // Error real (destinatario inválido, rechazo SMTP, auth, etc.): conservar el borrador intacto
+        ensureDraftSaved();
+        const reopened = !composeOpenRef.current;
+        if (reopened) {
+          restoreComposeFromSnapshot({ req, ...snapshot });
+        }
+        const alertMsg = reopened
+          ? `No se pudo enviar el correo.\n\nMotivo: ${msg}\n\nEl mensaje se volvió a abrir con todo su contenido y adjuntos intactos para que lo corrijas.`
+          : `No se pudo enviar el correo.\n\nMotivo: ${msg}\n\nEl mensaje quedó guardado en Borradores con todos sus destinatarios y adjuntos intactos.`;
+        notify(`Error enviando: ${msg}`);
+        if (isTauri()) {
+          await confirmDialog(alertMsg, {
+            title: "No se pudo enviar el correo",
+            kind: "error",
+            okLabel: "Entendido",
+            cancelLabel: "Cerrar",
+          }).catch(() => {});
+        } else {
+          window.alert(alertMsg);
+        }
       }
     } finally {
       sendingRef.current = false;
@@ -4671,19 +4794,7 @@ export default function App() {
     if (!pendingSend) return;
     const ps = pendingSend;
     setPendingSend(null);
-    setComposeTo(ps.req.to);
-    setComposeCc(ps.req.cc);
-    setComposeBcc(ps.req.bcc);
-    if (ps.req.cc) setShowCc(true);
-    if (ps.req.bcc) setShowBcc(true);
-    setComposeSubject(ps.req.subject === "(Sin asunto)" ? "" : ps.req.subject);
-    setComposeBody(ps.rawBody);
-    setComposeBodyHtml(ps.rawHtml);
-    composeSeedRef.current += 1;
-    setComposeSeed(composeSeedRef.current);
-    setComposeFiles(ps.files);
-    setComposeMin(false);
-    setComposeOpen(true);
+    restoreComposeFromSnapshot(ps);
     notify("✓ Envío cancelado — podés editar tu correo");
   }
 
@@ -4727,7 +4838,45 @@ export default function App() {
   }
 
   async function handleSend() {
+    if (pendingSend) {
+      notify("Esperá a que termine la cuenta regresiva del envío actual (o cancelalo) antes de enviar otro correo.");
+      return;
+    }
     if (!composeTo.trim()) return notify("Ingresá un destinatario");
+    const badTo = findInvalidRecipient(composeTo);
+    if (badTo) {
+      const msg = `Dirección inválida en "Para":\n${badTo}\n\nSepará múltiples correos con coma (,) o punto y coma (;).`;
+      if (isTauri()) {
+        await confirmDialog(msg, { title: "Destinatario inválido", kind: "warning", okLabel: "Corregir", cancelLabel: "Cerrar" }).catch(() => {});
+      } else {
+        window.alert(msg);
+      }
+      return;
+    }
+    if (composeCc.trim()) {
+      const badCc = findInvalidRecipient(composeCc);
+      if (badCc) {
+        const msg = `Dirección inválida en "CC":\n${badCc}\n\nSepará múltiples correos con coma (,) o punto y coma (;).`;
+        if (isTauri()) {
+          await confirmDialog(msg, { title: "CC inválido", kind: "warning", okLabel: "Corregir", cancelLabel: "Cerrar" }).catch(() => {});
+        } else {
+          window.alert(msg);
+        }
+        return;
+      }
+    }
+    if (composeBcc.trim()) {
+      const badBcc = findInvalidRecipient(composeBcc);
+      if (badBcc) {
+        const msg = `Dirección inválida en "CCO":\n${badBcc}\n\nSepará múltiples correos con coma (,) o punto y coma (;).`;
+        if (isTauri()) {
+          await confirmDialog(msg, { title: "CCO inválido", kind: "warning", okLabel: "Corregir", cancelLabel: "Cerrar" }).catch(() => {});
+        } else {
+          window.alert(msg);
+        }
+        return;
+      }
+    }
     if (!composeSubject.trim()) {
       const ok = isTauri()
         ? await confirmDialog("El correo no tiene asunto.\n\n¿Querés enviarlo igual?", {
@@ -4740,7 +4889,7 @@ export default function App() {
       if (!ok) return;
     }
     const allRecipients = `${composeTo};${composeCc};${composeBcc}`
-      .split(/[;,\s]+/)
+      .split(/[;,]/)
       .map((s) => s.trim())
       .filter((s) => s.includes("@"));
     if (composeIsReplyAll && allRecipients.length >= 2) {
@@ -4773,13 +4922,31 @@ export default function App() {
       smtp_account_id: composeSmtpAccountId || undefined,
     };
     const snapshotFiles = [...composeFiles];
-    if (pendingSendTimerRef.current) {
-      window.clearInterval(pendingSendTimerRef.current);
-      pendingSendTimerRef.current = null;
-    }
-    discardActiveDraft();
-    setComposeIsReplyAll(false);
-    setPendingSend({ req, rawBody: plainText, rawHtml: htmlBody, files: snapshotFiles, secondsLeft: 5 });
+    const draftIdSnapshot = activeDraftId ?? Date.now();
+    // Asegurar que el borrador quede persistido durante los 5s de cuenta regresiva (solo se borra tras envío OK o Outbox)
+    const draftRec: LocalDraft = {
+      id: draftIdSnapshot,
+      to: req.to,
+      cc: req.cc,
+      bcc: req.bcc,
+      subject: req.subject === "(Sin asunto)" ? "" : req.subject,
+      body: plainText,
+      bodyHtml: htmlBody,
+      files: snapshotFiles,
+      updatedAt: Math.floor(Date.now() / 1000),
+    };
+    setLocalDrafts((prev) => {
+      const exists = prev.some((d) => d.id === draftIdSnapshot);
+      return exists ? prev.map((d) => (d.id === draftIdSnapshot ? draftRec : d)) : [draftRec, ...prev];
+    });
+    const snapshot = {
+      draftId: draftIdSnapshot,
+      rawBody: plainText,
+      rawHtml: htmlBody,
+      files: snapshotFiles,
+    };
+    clearAndCloseComposeOnly();
+    setPendingSend({ req, ...snapshot, secondsLeft: 5 });
     let secs = 5;
     pendingSendTimerRef.current = window.setInterval(() => {
       secs -= 1;
@@ -4789,7 +4956,7 @@ export default function App() {
           pendingSendTimerRef.current = null;
         }
         setPendingSend(null);
-        executePendingSend(req);
+        executePendingSend(req, snapshot);
       } else {
         setPendingSend((cur) => (cur ? { ...cur, secondsLeft: secs } : null));
       }
