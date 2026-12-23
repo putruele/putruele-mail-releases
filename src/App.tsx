@@ -41,6 +41,7 @@ import {
   loadOutbox,
   loadStickyNotes,
   moveEmailToLabel,
+  moveEmailsToLabelBatch,
   openAttachmentWithOs,
   openGoogleCalendarWindow,
   openGoogleChatWindow,
@@ -103,7 +104,7 @@ import { CasioCalculator } from "./components/CasioCalculator";
 import { SplashConstellationCanvas, HeaderSyncFlowCanvas } from "./components/AmbientAnimations";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.59";
+const APP_VERSION = "0.1.60";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -1805,6 +1806,19 @@ export default function App() {
     window.addEventListener("mousedown", onDown);
     return () => window.removeEventListener("mousedown", onDown);
   }, [showRemindersMenu]);
+
+  const [showBulkMoveMenu, setShowBulkMoveMenu] = useState<boolean>(false);
+  const bulkMoveMenuRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!showBulkMoveMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (bulkMoveMenuRef.current && !bulkMoveMenuRef.current.contains(e.target as Node)) {
+        setShowBulkMoveMenu(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [showBulkMoveMenu]);
 
   // Chequeo cada 15s de recordatorios vencidos (dispara sonido y notificación 1 sola vez por vencimiento)
   useEffect(() => {
@@ -3655,6 +3669,11 @@ export default function App() {
           setShowRemindersMenu(false);
           return;
         }
+        if (showBulkMoveMenu) {
+          e.preventDefault();
+          setShowBulkMoveMenu(false);
+          return;
+        }
         if (hlPaletteUid !== null) {
           e.preventDefault();
           setHlPaletteUid(null);
@@ -3855,6 +3874,7 @@ export default function App() {
     hlPaletteUid,
     reminderModalMail,
     showRemindersMenu,
+    showBulkMoveMenu,
     readingFull,
     pagedEmails,
     selectedUid,
@@ -4343,23 +4363,98 @@ export default function App() {
     notify("🚫 Correo marcado como Spam");
   }
 
-  async function handleMoveToLabel(uid: number, labelId: string) {
+  function getDraggedUids(e: React.DragEvent): number[] {
+    try {
+      const rawBatch = e.dataTransfer.getData("application/x-putruele-uids");
+      if (rawBatch) {
+        const parsed = JSON.parse(rawBatch);
+        if (Array.isArray(parsed)) {
+          const valid = parsed.map(Number).filter((n) => Number.isFinite(n) && n !== 0);
+          if (valid.length > 0) return Array.from(new Set(valid));
+        }
+      }
+    } catch {}
+    const single = Number(e.dataTransfer.getData("text/plain"));
+    return Number.isFinite(single) && single !== 0 ? [single] : [];
+  }
+
+  async function handleMoveUidsToLabel(rawUids: number[], labelId: string, clearSelection = true) {
+    const sourceFolder = currentLabel || currentFolder;
+    const isSameInbox =
+      (sourceFolder.toLowerCase() === "inbox" && labelId.toLowerCase() === "inbox");
+    if (sourceFolder === labelId || isSameInbox) {
+      return;
+    }
+    const uids = Array.from(new Set(rawUids.filter((u) => u > 0)));
+    const skippedDrafts = rawUids.filter((u) => u < 0).length;
+    if (uids.length === 0) {
+      if (skippedDrafts > 0) {
+        notify("Los borradores locales no se pueden mover a carpetas/etiquetas");
+      }
+      return;
+    }
+    if (isTauri() && (offlineMode || !navigator.onLine)) {
+      notify("Necesitás conexión (salí de Modo Offline) para mover correos");
+      return;
+    }
+    const displayTarget =
+      labelId.toLowerCase() === "inbox"
+        ? "Recibidos"
+        : labelId === "spam"
+        ? "Spam"
+        : labelId === "archived"
+        ? "Archivados"
+        : labels.find((l) => l.id === labelId)?.name || labelId;
+    const uidSet = new Set(uids);
+    const affectedReminders = mailReminders.filter(
+      (r) => r.folder === sourceFolder && uidSet.has(r.uid)
+    ).length;
+
+    setShowBulkMoveMenu(false);
     if (isTauri()) {
-      setProgressTask({ label: `Moviendo correo a "${labelId}"...`, pct: 60 });
+      setProgressTask({
+        label:
+          uids.length === 1
+            ? `Moviendo correo a "${displayTarget}"...`
+            : `Moviendo ${uids.length} correos a "${displayTarget}"...`,
+        pct: 60,
+      });
       try {
-        await moveEmailToLabel(currentLabel || currentFolder, uid, labelId);
-        setEmails((prev) => prev.filter((x) => x.uid !== uid));
+        await moveEmailsToLabelBatch(sourceFolder, uids, labelId);
+        setEmails((prev) => prev.filter((x) => !uidSet.has(x.uid)));
+        if (clearSelection) {
+          setSelectedUids((prev) => prev.filter((u) => !uidSet.has(u)));
+        }
+        if (selectedUid !== null && uidSet.has(selectedUid)) {
+          setReadingFullSafe(false);
+        }
+        getUnreadCounts().then(setUnreadCounts).catch(() => {});
         syncFolder(labelId, config.sync_limit ?? 100).catch(() => {});
       } catch (e: any) {
-        notify(`Error moviendo a "${labelId}": ${e}`);
+        notify(`Error moviendo a "${displayTarget}": ${e}`);
         setProgressTask(null);
         return;
       }
       setTimeout(() => setProgressTask(null), 800);
     } else {
-      setEmails((prev) => prev.filter((x) => x.uid !== uid));
+      setEmails((prev) => prev.filter((x) => !uidSet.has(x.uid)));
+      if (clearSelection) {
+        setSelectedUids((prev) => prev.filter((u) => !uidSet.has(u)));
+      }
+      if (selectedUid !== null && uidSet.has(selectedUid)) {
+        setReadingFullSafe(false);
+      }
     }
-    notify(`✓ Movido a "${labelId}" en Gmail`);
+    const baseMsg =
+      uids.length === 1
+        ? `✓ 1 correo movido a "${displayTarget}"`
+        : `✓ ${uids.length} correos movidos a "${displayTarget}"`;
+    const draftNote = skippedDrafts > 0 ? ` (${skippedDrafts} borrador/es omitido/s)` : "";
+    const remNote =
+      affectedReminders > 0
+        ? ` • ${affectedReminders} recordatorio(s) quedaron en la carpeta anterior`
+        : "";
+    notify(`${baseMsg}${draftNote}${remNote}`);
   }
 
   async function handleCreateLabel() {
@@ -5738,22 +5833,53 @@ export default function App() {
                 onDrop={(e) => {
                   if (f.id === "drafts") return;
                   e.preventDefault();
-                  const uid = Number(e.dataTransfer.getData("text/plain"));
-                  if (!uid) return;
-                  const mail = emails.find((x) => x.uid === uid);
+                  const uids = getDraggedUids(e);
+                  if (uids.length === 0) return;
                   if (f.id === "trash") {
-                    if (uid < 0) {
-                      removeLocalDraftIds([-uid]);
-                      notify("✓ Borrador eliminado");
-                    } else if (mail) {
-                      handleDelete(mail);
+                    const draftIds = uids.filter((u) => u < 0).map((u) => -u);
+                    const realUids = uids.filter((u) => u > 0);
+                    if (draftIds.length > 0) removeLocalDraftIds(draftIds);
+                    if (realUids.length === 1) {
+                      const mail = emails.find((x) => x.uid === realUids[0]);
+                      if (mail) handleDelete(mail);
+                    } else if (realUids.length > 1) {
+                      const folder = currentLabel || currentFolder;
+                      const uidSet = new Set(realUids);
+                      setMailReminders((prev) => prev.filter((r) => !(r.folder === folder && uidSet.has(r.uid))));
+                      setEmails((prev) => prev.filter((m) => !uidSet.has(m.uid)));
+                      setSelectedUids((prev) => prev.filter((u) => !uidSet.has(u)));
+                      if (selectedUid !== null && uidSet.has(selectedUid)) setReadingFullSafe(false);
+                      if (isTauri()) {
+                        deleteEmailsBatch(folder, realUids)
+                          .then(() => getUnreadCounts().then(setUnreadCounts).catch(() => {}))
+                          .catch((err: any) => notify(`Error eliminando en servidor: ${err}`));
+                      }
+                      notify(`✓ ${realUids.length} correo(s) movido(s) a Papelera`);
+                    } else if (draftIds.length > 0) {
+                      notify(`✓ ${draftIds.length} borrador(es) eliminado(s)`);
                     }
                   } else if (f.id === "spam") {
-                    if (mail) handleMarkAsSpam(mail);
+                    handleMoveUidsToLabel(uids, "spam", uids.length > 1);
                   } else if (f.id === "archived") {
-                    if (mail) handleArchive(mail);
+                    const realUids = uids.filter((u) => u > 0);
+                    if (realUids.length === 1) {
+                      const mail = emails.find((x) => x.uid === realUids[0]);
+                      if (mail) handleArchive(mail);
+                    } else if (realUids.length > 1) {
+                      const folder = currentLabel || currentFolder;
+                      const uidSet = new Set(realUids);
+                      setEmails((prev) => prev.filter((m) => !uidSet.has(m.uid)));
+                      setSelectedUids((prev) => prev.filter((u) => !uidSet.has(u)));
+                      if (selectedUid !== null && uidSet.has(selectedUid)) setReadingFullSafe(false);
+                      if (isTauri()) {
+                        archiveEmailsBatch(folder, realUids)
+                          .then(() => getUnreadCounts().then(setUnreadCounts).catch(() => {}))
+                          .catch((err: any) => notify(`Error archivando en servidor: ${err}`));
+                      }
+                      notify(`✓ ${realUids.length} correo(s) archivado(s)`);
+                    }
                   } else {
-                    handleMoveToLabel(uid, f.id);
+                    handleMoveUidsToLabel(uids, f.id, uids.length > 1);
                   }
                 }}
                 className={`relative w-full flex items-center ${sidebarCollapsed ? "justify-center px-2 py-2 rounded-full" : ["verde-bosque", "agro-green", "azul-marino-pro"].includes(activeTheme) ? "gap-3 px-4 py-2 rounded-lg" : "gap-3 px-4 py-2 rounded-full"} transition ${
@@ -5990,8 +6116,8 @@ export default function App() {
                           onDrop={(e) => {
                             if (!l) return;
                             e.preventDefault();
-                            const uid = Number(e.dataTransfer.getData("text/plain"));
-                            if (uid) handleMoveToLabel(uid, l.id);
+                            const uids = getDraggedUids(e);
+                            if (uids.length > 0) handleMoveUidsToLabel(uids, l.id, uids.length > 1);
                           }}
                           className={`relative w-full flex items-center justify-center px-2 py-2 rounded-full transition cursor-pointer ${
                             l && currentLabel === l.id ? "bg-[var(--primary)]/20 font-semibold" : "hover:bg-[var(--secondary)]"
@@ -6028,8 +6154,8 @@ export default function App() {
                           onDrop={(e) => {
                             if (!l) return;
                             e.preventDefault();
-                            const uid = Number(e.dataTransfer.getData("text/plain"));
-                            if (uid) handleMoveToLabel(uid, l.id);
+                            const uids = getDraggedUids(e);
+                            if (uids.length > 0) handleMoveUidsToLabel(uids, l.id, uids.length > 1);
                           }}
                           className={`w-full flex items-center gap-1.5 pr-2 py-1.5 rounded-full transition cursor-pointer ${
                             l && currentLabel === l.id ? "bg-[var(--primary)]/20 font-semibold" : "hover:bg-[var(--secondary)]"
@@ -6471,6 +6597,57 @@ export default function App() {
                   >
                     📎 Reenviar ({selectedUids.length})
                   </button>
+                  <div className="relative" ref={bulkMoveMenuRef}>
+                    <button
+                      type="button"
+                      onClick={() => setShowBulkMoveMenu((v) => !v)}
+                      className="px-2 py-1 rounded hover:bg-[var(--secondary)] font-medium"
+                      title="Mover los correos seleccionados a una carpeta o etiqueta"
+                    >
+                      📁 Mover a...
+                    </button>
+                    {showBulkMoveMenu && (
+                      <div className="absolute left-0 top-full mt-1 z-50 w-56 max-h-72 overflow-y-auto rounded-xl bg-[var(--card)] border border-[var(--border)] shadow-2xl py-1 text-xs">
+                        <div className="px-3 py-1.5 border-b border-[var(--border)] text-[11px] font-bold text-[var(--muted-foreground)]">
+                          Mover {selectedUids.length} correo(s) a:
+                        </div>
+                        {(currentLabel || currentFolder !== "inbox") && (
+                          <button
+                            type="button"
+                            onClick={() => handleMoveUidsToLabel(selectedUids, "inbox", true)}
+                            className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)] flex items-center gap-2"
+                          >
+                            <span>📥</span>
+                            <span>Recibidos</span>
+                          </button>
+                        )}
+                        {labels.filter((l) => l.synced && l.id !== (currentLabel || currentFolder)).length === 0 ? (
+                          <div className="px-3 py-2 text-[11px] text-[var(--muted-foreground)]">
+                            Sin otras etiquetas sincronizadas
+                          </div>
+                        ) : (
+                          labels
+                            .filter((l) => l.synced && l.id !== (currentLabel || currentFolder))
+                            .sort((a, b) => a.name.localeCompare(b.name, "es", { sensitivity: "base" }))
+                            .map((l) => (
+                              <button
+                                key={l.id}
+                                type="button"
+                                onClick={() => handleMoveUidsToLabel(selectedUids, l.id, true)}
+                                className="w-full text-left px-3 py-1.5 hover:bg-[var(--secondary)] flex items-center gap-2 truncate"
+                                title={l.name}
+                              >
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ background: labelPrefs[l.id]?.color || l.color }}
+                                />
+                                <span className="truncate">{l.name}</span>
+                              </button>
+                            ))
+                        )}
+                      </div>
+                    )}
+                  </div>
                   <button onClick={() => handleBulkAction("archive")} className="px-2 py-1 rounded hover:bg-[var(--secondary)]">📦 Archivar</button>
                   <button onClick={() => handleBulkAction("delete")} className="px-2 py-1 rounded hover:bg-[var(--secondary)] text-[var(--error)]">🗑️ Eliminar</button>
                   <button onClick={() => handleBulkAction("read")} className="px-2 py-1 rounded hover:bg-[var(--secondary)]">✉️ Leído</button>
@@ -7182,7 +7359,14 @@ export default function App() {
                   <div
                     data-mail-uid={m.uid}
                     draggable
-                    onDragStart={(e) => e.dataTransfer.setData("text/plain", String(m.uid))}
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData("text/plain", String(m.uid));
+                      const batch =
+                        selectedUids.includes(m.uid) && selectedUids.length > 1
+                          ? selectedUids
+                          : [m.uid];
+                      e.dataTransfer.setData("application/x-putruele-uids", JSON.stringify(batch));
+                    }}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
@@ -9917,7 +10101,13 @@ export default function App() {
               onClick={() => setCtxLabelOpen((v) => !v)}
               className="w-full text-left px-3 py-2 hover:bg-[var(--secondary)] flex items-center justify-between"
             >
-              <span>🏷️ Mover a etiqueta</span>
+              <span>
+                🏷️ Mover{" "}
+                {selectedUids.includes(ctxMenu.mail.uid) && selectedUids.length > 1
+                  ? `(${selectedUids.length}) `
+                  : ""}
+                a etiqueta
+              </span>
               <span>{ctxLabelOpen ? "▾" : "▸"}</span>
             </button>
             {ctxLabelOpen && (
@@ -9926,14 +10116,18 @@ export default function App() {
                   <div className="px-2.5 py-1.5 text-[11px] text-[var(--muted-foreground)]">Sin etiquetas sincronizadas</div>
                 ) : (
                   labels
-                    .filter((l) => l.synced)
+                    .filter((l) => l.synced && l.id !== (currentLabel || currentFolder))
                     .sort((a, b) => a.name.localeCompare(b.name, "es", { sensitivity: "base" }))
                     .map((l) => (
                       <button
                         key={l.id}
                         type="button"
                         onClick={() => {
-                          handleMoveToLabel(ctxMenu.mail.uid, l.id);
+                          const targets =
+                            selectedUids.includes(ctxMenu.mail.uid) && selectedUids.length > 1
+                              ? selectedUids
+                              : [ctxMenu.mail.uid];
+                          handleMoveUidsToLabel(targets, l.id, targets.length > 1);
                           setCtxMenu(null);
                           setCtxLabelOpen(false);
                         }}

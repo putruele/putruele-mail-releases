@@ -341,19 +341,43 @@ pub fn move_email_to_label(
     uid: u32,
     target_label: &str,
 ) -> Result<(), String> {
+    move_emails_to_label_batch(cfg, source_folder, &[uid], target_label)
+}
+
+pub fn move_emails_to_label_batch(
+    cfg: &AccountConfig,
+    source_folder: &str,
+    uids: &[u32],
+    target_label: &str,
+) -> Result<(), String> {
+    if uids.is_empty() {
+        return Ok(());
+    }
     let mut session = connect_imap(cfg)?;
     let resolved = resolve_imap_folder(&mut session, source_folder)?;
-    let target = resolve_imap_folder(&mut session, target_label).unwrap_or_else(|_| target_label.to_string());
+    let target_key = if target_label.eq_ignore_ascii_case("inbox") {
+        "INBOX"
+    } else {
+        target_label
+    };
+    let target = resolve_imap_folder(&mut session, target_key).unwrap_or_else(|_| target_key.to_string());
+    if resolved.eq_ignore_ascii_case(&target) {
+        let _ = session.logout();
+        return Ok(());
+    }
     let quoted_target = quote_imap_mailbox(&target);
     session
         .select(&resolved)
         .map_err(|e| format!("Error seleccionando '{resolved}': {e}"))?;
-    session
-        .uid_copy(uid.to_string(), &quoted_target)
-        .map_err(|e| format!("Error copiando a '{target}': {e}"))?;
-    session
-        .uid_store(uid.to_string(), "+FLAGS (\\Deleted)")
-        .map_err(|e| format!("Error quitando de '{resolved}': {e}"))?;
+    for chunk in uids.chunks(100) {
+        let uid_list = chunk.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
+        session
+            .uid_copy(&uid_list, &quoted_target)
+            .map_err(|e| format!("Error copiando a '{target}': {e}"))?;
+        session
+            .uid_store(&uid_list, "+FLAGS (\\Deleted)")
+            .map_err(|e| format!("Error quitando de '{resolved}': {e}"))?;
+    }
     session
         .expunge()
         .map_err(|e| format!("Error en expunge: {e}"))?;

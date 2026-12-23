@@ -689,6 +689,28 @@ async fn move_email_to_label(source_folder: String, uid: u32, target_label: Stri
 }
 
 #[tauri::command]
+async fn move_emails_to_label_batch(
+    source_folder: String,
+    uids: Vec<u32>,
+    target_label: String,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let _guard = AttachmentPriorityGuard::acquire();
+        let cfg = db::load_config()?;
+        let src = if source_folder.eq_ignore_ascii_case("inbox") {
+            "INBOX"
+        } else {
+            source_folder.as_str()
+        };
+        imap_client::move_emails_to_label_batch(&cfg, src, &uids, &target_label)?;
+        let _ = db::delete_emails_from_cache(&source_folder, &uids);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn archive_email(source_folder: String, uid: u32) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         let _guard = AttachmentPriorityGuard::acquire();
@@ -1394,6 +1416,7 @@ pub fn run() {
             rename_gmail_label,
             delete_gmail_label,
             move_email_to_label,
+            move_emails_to_label_batch,
             archive_email,
             archive_emails_batch,
             delete_email,

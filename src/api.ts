@@ -179,6 +179,14 @@ export async function moveEmailToLabel(
   return invoke("move_email_to_label", { sourceFolder, uid, targetLabel });
 }
 
+export async function moveEmailsToLabelBatch(
+  sourceFolder: string,
+  uids: number[],
+  targetLabel: string
+): Promise<void> {
+  return invoke("move_emails_to_label_batch", { sourceFolder, uids, targetLabel });
+}
+
 export async function archiveEmail(sourceFolder: string, uid: number): Promise<void> {
   return invoke("archive_email", { sourceFolder, uid });
 }
