@@ -104,7 +104,7 @@ import { CasioCalculator } from "./components/CasioCalculator";
 import { SplashConstellationCanvas, HeaderSyncFlowCanvas } from "./components/AmbientAnimations";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.61";
+const APP_VERSION = "0.1.62";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -3419,9 +3419,15 @@ export default function App() {
             uid: -d.id,
             folder: "drafts",
             labels: [],
-            from_name: d.to ? `Borrador → ${d.to}` : "(Borrador sin destinatario)",
+            from_name: d.to.trim()
+              ? `Borrador → ${d.to.trim()}`
+              : d.cc.trim()
+              ? `Borrador → CC: ${d.cc.trim()}`
+              : d.bcc.trim()
+              ? `Borrador → CCO: ${d.bcc.trim()}`
+              : "(Borrador sin destinatario)",
             from_email: config.smtp_email || "",
-            to_email: d.to,
+            to_email: d.to || d.cc || d.bcc,
             subject: d.subject || "(Sin asunto)",
             snippet: d.body.slice(0, 100) || "Borrador en edición...",
             body_text: d.body,
@@ -4798,8 +4804,43 @@ export default function App() {
     notify("✓ Envío cancelado — podés editar tu correo");
   }
 
+  async function validateComposeRecipients(): Promise<boolean> {
+    const splitReal = (raw: string) =>
+      raw
+        .split(/[;,]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    const hasAny =
+      splitReal(composeTo).length > 0 ||
+      splitReal(composeCc).length > 0 ||
+      splitReal(composeBcc).length > 0;
+    if (!hasAny) {
+      notify("Ingresá al menos un destinatario válido (Para, CC o CCO)");
+      return false;
+    }
+    const checks: Array<[string, string, string]> = [
+      [composeTo, "Para", "Destinatario inválido"],
+      [composeCc, "CC", "CC inválido"],
+      [composeBcc, "CCO", "CCO inválido"],
+    ];
+    for (const [val, label, title] of checks) {
+      if (!val.trim()) continue;
+      const bad = findInvalidRecipient(val);
+      if (bad) {
+        const msg = `Dirección inválida en "${label}":\n${bad}\n\nSepará múltiples correos con coma (,) o punto y coma (;).`;
+        if (isTauri()) {
+          await confirmDialog(msg, { title, kind: "warning", okLabel: "Corregir", cancelLabel: "Cerrar" }).catch(() => {});
+        } else {
+          window.alert(msg);
+        }
+        return false;
+      }
+    }
+    return true;
+  }
+
   async function handleScheduleSend(scheduledAtSec: number) {
-    if (!composeTo.trim()) return notify("Ingresá un destinatario");
+    if (!(await validateComposeRecipients())) return;
     const plainText = composeEditorRef.current ? composeEditorRef.current.innerText : composeBody;
     const htmlBody = composeEditorRef.current ? composeEditorRef.current.innerHTML : composeBodyHtml;
     const req = {
@@ -4842,41 +4883,7 @@ export default function App() {
       notify("Esperá a que termine la cuenta regresiva del envío actual (o cancelalo) antes de enviar otro correo.");
       return;
     }
-    if (!composeTo.trim()) return notify("Ingresá un destinatario");
-    const badTo = findInvalidRecipient(composeTo);
-    if (badTo) {
-      const msg = `Dirección inválida en "Para":\n${badTo}\n\nSepará múltiples correos con coma (,) o punto y coma (;).`;
-      if (isTauri()) {
-        await confirmDialog(msg, { title: "Destinatario inválido", kind: "warning", okLabel: "Corregir", cancelLabel: "Cerrar" }).catch(() => {});
-      } else {
-        window.alert(msg);
-      }
-      return;
-    }
-    if (composeCc.trim()) {
-      const badCc = findInvalidRecipient(composeCc);
-      if (badCc) {
-        const msg = `Dirección inválida en "CC":\n${badCc}\n\nSepará múltiples correos con coma (,) o punto y coma (;).`;
-        if (isTauri()) {
-          await confirmDialog(msg, { title: "CC inválido", kind: "warning", okLabel: "Corregir", cancelLabel: "Cerrar" }).catch(() => {});
-        } else {
-          window.alert(msg);
-        }
-        return;
-      }
-    }
-    if (composeBcc.trim()) {
-      const badBcc = findInvalidRecipient(composeBcc);
-      if (badBcc) {
-        const msg = `Dirección inválida en "CCO":\n${badBcc}\n\nSepará múltiples correos con coma (,) o punto y coma (;).`;
-        if (isTauri()) {
-          await confirmDialog(msg, { title: "CCO inválido", kind: "warning", okLabel: "Corregir", cancelLabel: "Cerrar" }).catch(() => {});
-        } else {
-          window.alert(msg);
-        }
-        return;
-      }
-    }
+    if (!(await validateComposeRecipients())) return;
     if (!composeSubject.trim()) {
       const ok = isTauri()
         ? await confirmDialog("El correo no tiene asunto.\n\n¿Querés enviarlo igual?", {
@@ -7436,7 +7443,13 @@ export default function App() {
                         {scheduledItems.map((item) => (
                           <div key={item.id} className="p-3 rounded-xl bg-[var(--card)] border border-[var(--border)] flex items-center justify-between gap-3 text-xs">
                             <div className="min-w-0 flex-1 space-y-0.5">
-                              <div className="font-semibold truncate">Para: {item.req.to}</div>
+                              <div className="font-semibold truncate">
+                                {item.req.to
+                                  ? `Para: ${item.req.to}`
+                                  : item.req.cc
+                                  ? `CC: ${item.req.cc}`
+                                  : `CCO: ${item.req.bcc}`}
+                              </div>
                               <div className="truncate text-[var(--foreground)]">{item.req.subject}</div>
                               <div className="text-[11px] text-amber-400 font-medium">
                                 ⏰ Sale: {formatLocalDateTime(item.scheduled_at, "", true)}
@@ -11262,7 +11275,15 @@ export default function App() {
           <div className="flex-1 min-w-0">
             <div className="font-bold text-xs sm:text-sm flex items-center gap-2 truncate">
               <span style={{ color: "#facc15" }}>📤</span>
-              <span className="truncate">Enviando correo a {pendingSend.req.to}...</span>
+              <span className="truncate">
+                Enviando correo a{" "}
+                {pendingSend.req.to
+                  ? pendingSend.req.to
+                  : pendingSend.req.cc
+                  ? `CC: ${pendingSend.req.cc}`
+                  : `CCO: ${pendingSend.req.bcc}`}
+                ...
+              </span>
               <span style={{ color: "#facc15" }} className="font-mono shrink-0">
                 ({pendingSend.secondsLeft}s)
               </span>

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Manual Completo — Putruele Mail v0.1.61</title>
+  <title>Manual Completo — Putruele Mail v0.1.62</title>
   <style>
     :root {
       --bg: #0b1120;
@@ -979,6 +979,10 @@
         <div class="card">
           <h3>🛡️ Protección total de borradores al enviar (v0.1.61)</h3>
           <p>El borrador ya <strong>no se elimina</strong> hasta que SMTP confirma el envío (o queda en Bandeja de Salida). Se validan todas las direcciones de <em>Para</em>, <em>CC</em> y <em>CCO</em> antes de iniciar la cuenta regresiva, se evita pisar un envío en curso, se conserva la cuenta SMTP elegida al cancelar o reintentar, y ante cualquier rechazo SMTP el mensaje se preserva intacto en Borradores (reabriendo Redactar automáticamente si estaba cerrado) con una alerta clara.</p>
+        </div>
+        <div class="card">
+          <h3>👥 Envíos y programados solo con CC o CCO (v0.1.62)</h3>
+          <p>Ahora podés enviar, reenviar o programar correos cargando destinatarios únicamente en <strong>CC</strong> o <strong>CCO</strong> (sin obligarte a completar <em>Para</em>). Se validan los 3 campos por igual (rechazando comas o puntos y comas sueltos sin correo) y las listas de <em>Borradores</em>, <em>Programados</em> y la barra de cuenta regresiva muestran correctamente <code>CC: ...</code> o <code>CCO: ...</code>.</p>
         </div>
       </div>
     </section>

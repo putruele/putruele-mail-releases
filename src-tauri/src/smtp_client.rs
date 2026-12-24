@@ -105,28 +105,29 @@ pub async fn send_via_allytech(
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .collect();
-    if to_addrs.is_empty() {
-        return Err("Ingresá al menos un destinatario válido.".to_string());
-    }
-    for addr in to_addrs {
-        builder = builder.to(addr.parse().map_err(|e| format!("Destinatario inválido '{addr}': {e}"))?);
-    }
-
-    for addr in req
+    let cc_addrs: Vec<&str> = req
         .cc
         .split(|c| c == ';' || c == ',')
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
-    {
-        builder = builder.cc(addr.parse().map_err(|e| format!("CC inválido '{addr}': {e}"))?);
-    }
-
-    for addr in req
+        .collect();
+    let bcc_addrs: Vec<&str> = req
         .bcc
         .split(|c| c == ';' || c == ',')
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
-    {
+        .collect();
+
+    if to_addrs.is_empty() && cc_addrs.is_empty() && bcc_addrs.is_empty() {
+        return Err("Ingresá al menos un destinatario válido (Para, CC o CCO).".to_string());
+    }
+    for addr in to_addrs {
+        builder = builder.to(addr.parse().map_err(|e| format!("Destinatario inválido '{addr}': {e}"))?);
+    }
+    for addr in cc_addrs {
+        builder = builder.cc(addr.parse().map_err(|e| format!("CC inválido '{addr}': {e}"))?);
+    }
+    for addr in bcc_addrs {
         builder = builder.bcc(addr.parse().map_err(|e| format!("CCO inválido '{addr}': {e}"))?);
     }
 
