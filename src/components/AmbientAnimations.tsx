@@ -142,7 +142,7 @@ interface HeaderSyncFlowProps {
 const THEME_DOTS: Record<string, { light: boolean; dots: string[] }> = {
   "gmail-dark": { light: false, dots: ["#a855f7", "#22c55e", "#38bdf8", "#c084fc"] },
   "outlook-blue": { light: true, dots: ["#0f6cbd", "#7e22ce", "#16a34a", "#0284c7"] },
-  "azul-ejecutivo": { light: true, dots: ["#1d4ed8", "#7c3aed", "#059669", "#0ea5e9"] },
+  "azul-ejecutivo": { light: true, dots: ["#1e3a5f", "#475569", "#1e4b85", "#64748b"] },
   "verde-bosque": { light: false, dots: ["#0891b2", "#22c55e", "#34d399", "#22d3ee"] },
   "agro-green": { light: false, dots: ["#f59e0b", "#22d3ee", "#fbbf24", "#38bdf8"] },
   "azul-marino-pro": { light: false, dots: ["#ec4899", "#22d3ee", "#a855f7", "#f472b6"] },
@@ -150,7 +150,7 @@ const THEME_DOTS: Record<string, { light: boolean; dots: string[] }> = {
   "warm-sand": { light: false, dots: ["#7aa2f7", "#9ece6a", "#bb9af7", "#7dcfff"] },
   "grafito-ambar": { light: false, dots: ["#f59e0b", "#fbbf24", "#fb923c", "#fde68a"] },
   "chicle-pop": { light: true, dots: ["#d6156f", "#0066db", "#ff7315", "#00c2ff"] },
-  "cotton-candy": { light: true, dots: ["#0066ff", "#ff2e93", "#ff6b00", "#00c2ff"] },
+  "cotton-candy": { light: true, dots: ["#d81b78", "#0088ff", "#ff6fb5", "#38bdf8"] },
   "blue-pop": { light: false, dots: ["#00c8ff", "#ff3b9a", "#ff851b", "#60a5fa"] },
 };
 
