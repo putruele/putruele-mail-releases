@@ -238,7 +238,7 @@ export const SignatureSettings: React.FC<SignatureSettingsProps> = ({
                     e.stopPropagation();
                     deleteSignature(s.id);
                   }}
-                  className="text-red-400 hover:text-red-300 px-1 cursor-pointer"
+                  className="text-red-600 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300 px-1 cursor-pointer"
                   title="Eliminar firma"
                 >
                   🗑️

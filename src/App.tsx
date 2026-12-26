@@ -104,7 +104,7 @@ import { CasioCalculator } from "./components/CasioCalculator";
 import { SplashConstellationCanvas, HeaderSyncFlowCanvas } from "./components/AmbientAnimations";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.62";
+const APP_VERSION = "0.1.63";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -230,6 +230,42 @@ const COLOR_THEMES: Record<string, Record<string, string>> = {
     "--secondary": "#2b313a",
     "--link": "#8cc8ff",
   },
+  "chicle-pop": {
+    "--background": "#fbf7ff",
+    "--sidebar": "#f3ebff",
+    "--card": "#ffffff",
+    "--border": "#dfc7fb",
+    "--foreground": "#1e1233",
+    "--muted-foreground": "#624d82",
+    "--primary": "#d6156f",
+    "--primary-foreground": "#ffffff",
+    "--secondary": "#f0dbff",
+    "--link": "#0066db",
+  },
+  "cotton-candy": {
+    "--background": "#f0f9ff",
+    "--sidebar": "#e3f2ff",
+    "--card": "#ffffff",
+    "--border": "#b9dbfb",
+    "--foreground": "#0c1e3a",
+    "--muted-foreground": "#48658f",
+    "--primary": "#0066ff",
+    "--primary-foreground": "#ffffff",
+    "--secondary": "#d4ebff",
+    "--link": "#e60073",
+  },
+  "blue-pop": {
+    "--background": "#0e1526",
+    "--sidebar": "#111b33",
+    "--card": "#162340",
+    "--border": "#253b6b",
+    "--foreground": "#f4faff",
+    "--muted-foreground": "#93b3db",
+    "--primary": "#00c8ff",
+    "--primary-foreground": "#021824",
+    "--secondary": "#1d315c",
+    "--link": "#ff4ca2",
+  },
 };
 
 const THEME_LABELS: Record<string, string> = {
@@ -242,7 +278,13 @@ const THEME_LABELS: Record<string, string> = {
   "agro-green": "Cyber",
   "slate-pro": "Niebla",
   "warm-sand": "Zen",
+  "chicle-pop": "Chicle Pop",
+  "cotton-candy": "Cotton Candy",
+  "blue-pop": "Blue Pop",
 };
+
+const LIGHT_THEMES = new Set(["outlook-blue", "azul-ejecutivo", "chicle-pop", "cotton-candy"]);
+const isLightTheme = (theme: string): boolean => LIGHT_THEMES.has(theme);
 
 const DEMO_EMAILS: EmailRecord[] = [
   {
@@ -575,7 +617,16 @@ export default function App() {
     const n = Number(localStorage.getItem("pm_pane_size"));
     return n >= 20 && n <= 82 ? n : 60;
   });
-  const [activeTheme, setActiveTheme] = useState<string>(() => localStorage.getItem("pm_theme") || "gmail-dark");
+  const [activeTheme, setActiveTheme] = useState<string>(() => {
+    const saved = localStorage.getItem("pm_theme");
+    return saved && COLOR_THEMES[saved] ? saved : "gmail-dark";
+  });
+  const [previewZoom, setPreviewZoom] = useState<number>(1);
+  const [previewPan, setPreviewPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [previewRotate, setPreviewRotate] = useState<number>(0);
+  const [previewDragging, setPreviewDragging] = useState<boolean>(false);
+  const previewStageRef = useRef<HTMLDivElement | null>(null);
+  const previewDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
   const [sortCriteria, setSortCriteria] = useState<string[]>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem("pm_sort_criteria") || "null");
@@ -969,11 +1020,15 @@ export default function App() {
   }, [paneSize]);
 
   useEffect(() => {
-    const vars = COLOR_THEMES[activeTheme];
+    const safeTheme = COLOR_THEMES[activeTheme] ? activeTheme : "gmail-dark";
+    const vars = COLOR_THEMES[safeTheme];
     if (vars) {
       Object.entries(vars).forEach(([k, v]) => document.documentElement.style.setProperty(k, v));
     }
-    localStorage.setItem("pm_theme", activeTheme);
+    const isLight = isLightTheme(safeTheme);
+    document.documentElement.style.colorScheme = isLight ? "light" : "dark";
+    document.documentElement.classList.toggle("dark", !isLight);
+    localStorage.setItem("pm_theme", safeTheme);
   }, [activeTheme]);
 
   function startSplitDrag(e: React.MouseEvent) {
@@ -1683,6 +1738,35 @@ export default function App() {
   const [selectedUids, setSelectedUids] = useState<number[]>([]);
   const [showSelectMenu, setShowSelectMenu] = useState(false);
   const [previewAtt, setPreviewAtt] = useState<AttachmentData | null>(null);
+
+  useEffect(() => {
+    setPreviewZoom(1);
+    setPreviewPan({ x: 0, y: 0 });
+    setPreviewRotate(0);
+    setPreviewDragging(false);
+    previewDragRef.current = null;
+  }, [previewAtt]);
+
+  useEffect(() => {
+    if (!previewAtt) return;
+    const isImg =
+      previewAtt.content_type.startsWith("image/") ||
+      /\.(png|jpe?g|gif|webp|bmp)$/i.test(previewAtt.filename);
+    if (!isImg) return;
+    const el = previewStageRef.current;
+    if (!el) return;
+    const onWheel = (ev: WheelEvent) => {
+      ev.preventDefault();
+      const delta = ev.deltaY < 0 ? 0.25 : -0.25;
+      setPreviewZoom((z) => {
+        const next = Math.min(5, Math.max(1, Math.round((z + delta) * 100) / 100));
+        if (next <= 1) setPreviewPan({ x: 0, y: 0 });
+        return next;
+      });
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [previewAtt]);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewLoadingName, setPreviewLoadingName] = useState<string | null>(null);
   const [excelSheets, setExcelSheets] = useState<
@@ -3266,12 +3350,16 @@ export default function App() {
   }
 
   function applyTheme(key: string) {
-    setActiveTheme(key);
-    const vars = COLOR_THEMES[key];
+    const safeKey = COLOR_THEMES[key] ? key : "gmail-dark";
+    setActiveTheme(safeKey);
+    const vars = COLOR_THEMES[safeKey];
     if (!vars) return;
     Object.entries(vars).forEach(([k, v]) => {
       document.documentElement.style.setProperty(k, v);
     });
+    const isLight = isLightTheme(safeKey);
+    document.documentElement.style.colorScheme = isLight ? "light" : "dark";
+    document.documentElement.classList.toggle("dark", !isLight);
   }
 
   const companyName = useMemo(() => {
@@ -5056,7 +5144,7 @@ export default function App() {
     >
       {/* PRO STARTUP SPLASH & FIRST-TIME WINDOWS-STYLE CIRCULAR SYNC */}
       {(splashStage !== "hidden" || initialSyncState) && (() => {
-        const isLightSplash = ["outlook-blue", "azul-ejecutivo"].includes(activeTheme);
+        const isLightSplash = isLightTheme(activeTheme);
         const s1 = isLightSplash ? "#7e22ce" : "#a855f7";
         const s2 = isLightSplash ? "#0284c7" : "#38bdf8";
         const s3 = isLightSplash ? "#16a34a" : "#22c55e";
@@ -5690,7 +5778,7 @@ export default function App() {
             className={`relative flex items-center gap-1.5 px-2.5 2xl:px-3 py-1.5 rounded-full text-xs font-bold transition shadow-md ${
               showNotes
                 ? "bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 ring-2 ring-amber-300/60"
-                : ["outlook-blue", "azul-ejecutivo"].includes(activeTheme)
+                : isLightTheme(activeTheme)
                 ? "bg-amber-100 border border-amber-500/70 text-amber-900 hover:bg-amber-200"
                 : "bg-gradient-to-r from-amber-500/20 to-orange-500/20 border border-amber-400/50 text-amber-300 hover:from-amber-400/30 hover:to-orange-400/30 hover:border-amber-300"
             }`}
@@ -5922,7 +6010,7 @@ export default function App() {
                       ? "bg-gradient-to-r from-[#38bdf8]/20 to-[#f43f5e]/15 text-[#f0f9ff] border border-[#38bdf8]/50 shadow"
                       : "bg-emerald-600 text-white shadow"
                     : chatUnreadCount > 0
-                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/50 animate-pulse"
+                    ? "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/50 animate-pulse"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 }`}
               >
@@ -6061,9 +6149,9 @@ export default function App() {
                     ? isSpamFlare
                       ? "bg-red-500/20 text-red-400 font-semibold border border-red-500/40"
                       : isTrashCritical
-                      ? "bg-red-500/15 text-red-300 font-semibold border border-red-500/35"
+                      ? "bg-red-500/15 text-red-700 dark:text-red-300 font-semibold border border-red-500/35"
                       : isTrashWarn
-                      ? "bg-amber-500/15 text-amber-300 font-semibold border border-amber-500/35"
+                      ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 font-semibold border border-amber-500/35"
                       : activeTheme === "verde-bosque"
                       ? sidebarCollapsed
                         ? "bg-[#10282e]/90 text-white font-semibold border border-[#22d3ee]/50"
@@ -6080,9 +6168,9 @@ export default function App() {
                     : isSpamFlare
                     ? "bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/30 font-semibold"
                     : isTrashCritical
-                    ? "bg-red-500/10 text-red-300 hover:bg-red-500/15 border border-red-500/25 font-medium"
+                    ? "bg-red-500/10 text-red-700 dark:text-red-300 hover:bg-red-500/15 border border-red-500/25 font-medium"
                     : isTrashWarn
-                    ? "bg-amber-500/10 text-amber-300 hover:bg-amber-500/15 border border-amber-500/25 font-medium"
+                    ? "bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/15 border border-amber-500/25 font-medium"
                     : "hover:bg-[var(--secondary)] text-[var(--muted-foreground)]"
                 }`}
               >
@@ -7063,7 +7151,7 @@ export default function App() {
                     />
                     <div className="grid grid-cols-3 gap-1">
                       {[45, 60, 75].map((p) => (
-                        <button key={p} onClick={() => setPaneSize(p)} className={`py-1 rounded border border-[var(--border)] ${paneSize === p ? "bg-[var(--primary)] text-white" : ""}`}>{p}%</button>
+                        <button key={p} onClick={() => setPaneSize(p)} className={`py-1 rounded border border-[var(--border)] ${paneSize === p ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : ""}`}>{p}%</button>
                       ))}
                     </div>
                   </div>
@@ -7080,7 +7168,7 @@ export default function App() {
                         <button
                           key={d}
                           onClick={() => setListDensity(d)}
-                          className={`py-1 rounded border border-[var(--border)] ${listDensity === d ? "bg-[var(--primary)] text-white" : ""}`}
+                          className={`py-1 rounded border border-[var(--border)] ${listDensity === d ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : ""}`}
                         >
                           {label}
                         </button>
@@ -7093,6 +7181,7 @@ export default function App() {
                       {Object.keys(COLOR_THEMES).map((k) => (
                         <button
                           key={k}
+                          title={THEME_LABELS[k] || k}
                           onClick={() => applyTheme(k)}
                           className={`py-1 px-1.5 rounded border flex items-center gap-1.5 truncate cursor-pointer ${
                             activeTheme === k
@@ -7101,7 +7190,7 @@ export default function App() {
                           }`}
                         >
                           <span
-                            className="w-2 h-2 rounded-full shrink-0 border border-white/25"
+                            className="w-2 h-2 rounded-full shrink-0 border border-black/15 dark:border-white/25"
                             style={{ background: COLOR_THEMES[k]["--primary"] }}
                           />
                           <span className="truncate">{THEME_LABELS[k] || k.split("-")[1]}</span>
@@ -7502,7 +7591,7 @@ export default function App() {
                 {pagedEmails.map((m, idx) => {
                   const hlColor = importantColors[m.uid];
                   const isImp = Boolean(hlColor);
-                  const isLight = ["outlook-blue", "azul-ejecutivo"].includes(activeTheme);
+                  const isLight = isLightTheme(activeTheme);
                   const hlHexMap: Record<HighlightColor, string> = {
                     orange: isLight ? "#ea580c" : "#fb923c",
                     yellow: isLight ? "#ca8a04" : "#facc15",
@@ -7863,7 +7952,7 @@ export default function App() {
                               hlHex
                                 ? { color: hlHex }
                                 : m.unread
-                                ? { color: activeTheme.includes("light") ? "#0284c7" : "#22d3ee" }
+                                ? { color: isLightTheme(activeTheme) ? "#0284c7" : "#22d3ee" }
                                 : undefined
                             }
                             className={`shrink-0 truncate ${m.unread || isImp ? "font-bold" : "text-[var(--muted-foreground)]"}`}
@@ -7910,7 +7999,7 @@ export default function App() {
                         if (Date.now() - openedFullAtRef.current < 350) return;
                         setReadingFullSafe(false);
                       }}
-                      className="pointer-events-auto inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-white/15 bg-[var(--primary)] text-[var(--primary-foreground)] hover:brightness-110 text-xs font-bold shadow-lg transition cursor-pointer"
+                      className="pointer-events-auto inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-[var(--primary-foreground)]/20 bg-[var(--primary)] text-[var(--primary-foreground)] hover:brightness-110 text-xs font-bold shadow-lg transition cursor-pointer"
                     >
                       ← Volver a la lista
                     </button>
@@ -8334,7 +8423,7 @@ export default function App() {
                     <input name="cname" placeholder="Nombre del contacto" className="w-full px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)]" />
                     <div className="flex gap-1">
                       <input name="cemail" type="email" required placeholder="correo@ejemplo.com" className="flex-1 px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)]" />
-                      <button type="submit" className="px-2.5 py-1.5 rounded bg-[var(--primary)] text-white font-semibold">+</button>
+                      <button type="submit" className="px-2.5 py-1.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold">+</button>
                     </div>
                   </form>
                 </div>
@@ -9221,7 +9310,7 @@ export default function App() {
                       disabled={sending}
                       onClick={() => setShowScheduleMenu((v) => !v)}
                       title="Programar envío"
-                      className="px-2 py-1.5 rounded-r-full bg-[var(--primary)] text-[var(--primary-foreground)] border-l border-white/25 hover:brightness-110 text-xs font-bold transition cursor-pointer"
+                      className="px-2 py-1.5 rounded-r-full bg-[var(--primary)] text-[var(--primary-foreground)] border-l border-[var(--primary-foreground)]/25 hover:brightness-110 text-xs font-bold transition cursor-pointer"
                     >
                       ▾
                     </button>
@@ -10213,7 +10302,7 @@ export default function App() {
             />
             <div className="flex justify-end gap-2">
               <button onClick={() => setShowNewLabel(false)} className="px-3 py-1.5 rounded border border-[var(--border)]">Cancelar</button>
-              <button onClick={handleCreateLabel} className="px-4 py-1.5 rounded bg-[var(--primary)] text-white font-semibold">Crear</button>
+              <button onClick={handleCreateLabel} className="px-4 py-1.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold">Crear</button>
             </div>
           </div>
         </div>
@@ -10893,11 +10982,135 @@ export default function App() {
                 </div>
               ) : previewAtt.content_type.startsWith("image/") ||
                 /\.(png|jpe?g|gif|webp|bmp)$/i.test(previewAtt.filename) ? (
-                <img
-                  src={`data:${previewAtt.content_type};base64,${previewAtt.base64_data}`}
-                  alt={previewAtt.filename}
-                  className="max-w-full max-h-[70vh] object-contain rounded shadow"
-                />
+                <div
+                  ref={previewStageRef}
+                  className={`relative w-full h-[72vh] flex items-center justify-center overflow-hidden rounded-lg select-none touch-none ${
+                    previewZoom > 1 ? (previewDragging ? "cursor-grabbing" : "cursor-grab") : "cursor-zoom-in"
+                  }`}
+                  onPointerDown={(e) => {
+                    if (previewZoom <= 1 || e.button !== 0) return;
+                    if ((e.target as HTMLElement).closest("[data-preview-controls]")) return;
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    previewDragRef.current = {
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      origX: previewPan.x,
+                      origY: previewPan.y,
+                    };
+                    setPreviewDragging(true);
+                  }}
+                  onPointerMove={(e) => {
+                    const drag = previewDragRef.current;
+                    if (!drag) return;
+                    setPreviewPan({
+                      x: drag.origX + (e.clientX - drag.startX),
+                      y: drag.origY + (e.clientY - drag.startY),
+                    });
+                  }}
+                  onPointerUp={() => {
+                    previewDragRef.current = null;
+                    setPreviewDragging(false);
+                  }}
+                  onPointerCancel={() => {
+                    previewDragRef.current = null;
+                    setPreviewDragging(false);
+                  }}
+                  onDoubleClick={(e) => {
+                    if ((e.target as HTMLElement).closest("[data-preview-controls]")) return;
+                    if (previewZoom > 1) {
+                      setPreviewZoom(1);
+                      setPreviewPan({ x: 0, y: 0 });
+                    } else {
+                      setPreviewZoom(2);
+                    }
+                  }}
+                >
+                  <img
+                    src={`data:${previewAtt.content_type};base64,${previewAtt.base64_data}`}
+                    alt={previewAtt.filename}
+                    draggable={false}
+                    style={{
+                      transform: `translate(${previewPan.x}px, ${previewPan.y}px) scale(${previewZoom}) rotate(${previewRotate}deg)`,
+                    }}
+                    className={`max-w-full max-h-[68vh] object-contain rounded shadow ${
+                      previewDragging ? "transition-none" : "transition-transform duration-150 ease-out"
+                    }`}
+                  />
+                  <div
+                    data-preview-controls="true"
+                    className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-black/75 text-white border border-white/15 backdrop-blur-sm shadow-xl text-xs"
+                  >
+                    <button
+                      type="button"
+                      title="Alejar (−)"
+                      disabled={previewZoom <= 1}
+                      onClick={() =>
+                        setPreviewZoom((z) => {
+                          const next = Math.max(1, Math.round((z - 0.25) * 100) / 100);
+                          if (next <= 1) setPreviewPan({ x: 0, y: 0 });
+                          return next;
+                        })
+                      }
+                      className="w-6 h-6 rounded-full hover:bg-white/15 disabled:opacity-35 flex items-center justify-center font-bold cursor-pointer"
+                    >
+                      −
+                    </button>
+                    <button
+                      type="button"
+                      title="Volver a 100%"
+                      onClick={() => {
+                        setPreviewZoom(1);
+                        setPreviewPan({ x: 0, y: 0 });
+                      }}
+                      className="min-w-[46px] px-1.5 py-0.5 rounded-full hover:bg-white/15 font-mono text-[11px] font-semibold cursor-pointer tabular-nums"
+                    >
+                      {Math.round(previewZoom * 100)}%
+                    </button>
+                    <button
+                      type="button"
+                      title="Acercar (+)"
+                      disabled={previewZoom >= 5}
+                      onClick={() => setPreviewZoom((z) => Math.min(5, Math.round((z + 0.25) * 100) / 100))}
+                      className="w-6 h-6 rounded-full hover:bg-white/15 disabled:opacity-35 flex items-center justify-center font-bold cursor-pointer"
+                    >
+                      +
+                    </button>
+                    <span className="w-px h-4 bg-white/20 mx-0.5" />
+                    <button
+                      type="button"
+                      title="Rotar 90° izquierda"
+                      onClick={() => setPreviewRotate((r) => (r - 90) % 360)}
+                      className="w-6 h-6 rounded-full hover:bg-white/15 flex items-center justify-center cursor-pointer"
+                    >
+                      ↺
+                    </button>
+                    <button
+                      type="button"
+                      title="Rotar 90° derecha"
+                      onClick={() => setPreviewRotate((r) => (r + 90) % 360)}
+                      className="w-6 h-6 rounded-full hover:bg-white/15 flex items-center justify-center cursor-pointer"
+                    >
+                      ↻
+                    </button>
+                    {(previewZoom !== 1 || previewPan.x !== 0 || previewPan.y !== 0 || previewRotate !== 0) && (
+                      <>
+                        <span className="w-px h-4 bg-white/20 mx-0.5" />
+                        <button
+                          type="button"
+                          title="Restablecer vista"
+                          onClick={() => {
+                            setPreviewZoom(1);
+                            setPreviewPan({ x: 0, y: 0 });
+                            setPreviewRotate(0);
+                          }}
+                          className="px-2 py-0.5 rounded-full hover:bg-white/15 text-[11px] font-medium cursor-pointer"
+                        >
+                          Reset
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
               ) : previewAtt.content_type === "application/pdf" ||
                 previewAtt.filename.toLowerCase().endsWith(".pdf") ? (
                 <iframe
@@ -11424,7 +11637,7 @@ export default function App() {
                     }
                     saveMailReminder(ts);
                   }}
-                  className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-white font-semibold hover:brightness-110"
+                  className="px-3.5 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold hover:brightness-110"
                 >
                   🔔 Guardar
                 </button>
@@ -11466,7 +11679,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => goToReminder(dueReminders[0])}
-              className="px-2.5 py-1 rounded-lg bg-[var(--primary)] text-white font-semibold hover:brightness-110"
+              className="px-2.5 py-1 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold hover:brightness-110"
             >
               👁️ Ir al correo
             </button>

@@ -149,6 +149,9 @@ const THEME_DOTS: Record<string, { light: boolean; dots: string[] }> = {
   "slate-pro": { light: false, dots: ["#94a3b8", "#60a5fa", "#a855f7", "#38bdf8"] },
   "warm-sand": { light: false, dots: ["#7aa2f7", "#9ece6a", "#bb9af7", "#7dcfff"] },
   "grafito-ambar": { light: false, dots: ["#f59e0b", "#fbbf24", "#fb923c", "#fde68a"] },
+  "chicle-pop": { light: true, dots: ["#d6156f", "#0066db", "#ff7315", "#00c2ff"] },
+  "cotton-candy": { light: true, dots: ["#0066ff", "#ff2e93", "#ff6b00", "#00c2ff"] },
+  "blue-pop": { light: false, dots: ["#00c8ff", "#ff3b9a", "#ff851b", "#60a5fa"] },
 };
 
 export const HeaderSyncFlowCanvas: React.FC<HeaderSyncFlowProps> = ({
