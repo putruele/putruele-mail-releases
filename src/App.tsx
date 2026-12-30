@@ -104,7 +104,7 @@ import { CasioCalculator } from "./components/CasioCalculator";
 import { SplashConstellationCanvas, HeaderSyncFlowCanvas } from "./components/AmbientAnimations";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.64";
+const APP_VERSION = "0.1.65";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -147,16 +147,20 @@ const COLOR_THEMES: Record<string, Record<string, string>> = {
     "--link": "#0f6cbd",
   },
   "azul-marino-pro": {
-    "--background": "#0c090e",
-    "--sidebar": "#110c14",
-    "--card": "#16101a",
-    "--border": "#331e2c",
-    "--foreground": "#f8eff4",
-    "--muted-foreground": "#9e8795",
-    "--primary": "#e11d48",
-    "--primary-foreground": "#fff1f2",
-    "--secondary": "#24141f",
-    "--link": "#38bdf8",
+    "--background": "#241926",
+    "--sidebar": "#1d1420",
+    "--card": "#2f2132",
+    "--border": "#4d3552",
+    "--foreground": "#fcf3f7",
+    "--muted-foreground": "#cab0c0",
+    "--primary": "#d13657",
+    "--primary-foreground": "#ffffff",
+    "--secondary": "#3b283f",
+    "--link": "#7dd3fc",
+    "--input-bg": "#fff5f7",
+    "--input-fg": "#2b121c",
+    "--input-placeholder": "#8a6271",
+    "--input-border": "#f2b8c6",
   },
   "azul-ejecutivo": {
     "--background": "#edf1f5",
@@ -171,16 +175,20 @@ const COLOR_THEMES: Record<string, Record<string, string>> = {
     "--link": "#1e4b85",
   },
   "verde-bosque": {
-    "--background": "#04090b",
-    "--sidebar": "#071014",
-    "--card": "#0b181d",
-    "--border": "#163b42",
-    "--foreground": "#dcfff6",
-    "--muted-foreground": "#67a6ad",
-    "--primary": "#0891b2",
-    "--primary-foreground": "#ecfeff",
-    "--secondary": "#10282e",
-    "--link": "#22d3ee",
+    "--background": "#142a30",
+    "--sidebar": "#0f2227",
+    "--card": "#1b363d",
+    "--border": "#2f5761",
+    "--foreground": "#e8fffb",
+    "--muted-foreground": "#9cc9c7",
+    "--primary": "#0ea5b8",
+    "--primary-foreground": "#031f24",
+    "--secondary": "#23464f",
+    "--link": "#5eead4",
+    "--input-bg": "#f0fdfa",
+    "--input-fg": "#0f2926",
+    "--input-placeholder": "#547873",
+    "--input-border": "#99f6e4",
   },
   "grafito-ambar": {
     "--background": "#111113",
@@ -195,16 +203,20 @@ const COLOR_THEMES: Record<string, Record<string, string>> = {
     "--link": "#fbbf24",
   },
   "agro-green": {
-    "--background": "#080c18",
-    "--sidebar": "#0c1122",
-    "--card": "#10172b",
-    "--border": "#222e4f",
-    "--foreground": "#eef4ff",
-    "--muted-foreground": "#8798bd",
-    "--primary": "#c026d3",
-    "--primary-foreground": "#fdf4ff",
-    "--secondary": "#18213d",
-    "--link": "#22d3ee",
+    "--background": "#1c2540",
+    "--sidebar": "#172038",
+    "--card": "#243052",
+    "--border": "#3c4b75",
+    "--foreground": "#f0f4ff",
+    "--muted-foreground": "#b2c0e0",
+    "--primary": "#9333ea",
+    "--primary-foreground": "#ffffff",
+    "--secondary": "#2d3b63",
+    "--link": "#67e8f9",
+    "--input-bg": "#eef2ff",
+    "--input-fg": "#1e1b4b",
+    "--input-placeholder": "#63668a",
+    "--input-border": "#a5b4fc",
   },
   "slate-pro": {
     "--background": "#18202c",
@@ -255,16 +267,20 @@ const COLOR_THEMES: Record<string, Record<string, string>> = {
     "--link": "#0066db",
   },
   "blue-pop": {
-    "--background": "#0e1526",
-    "--sidebar": "#111b33",
-    "--card": "#162340",
-    "--border": "#253b6b",
+    "--background": "#1d2945",
+    "--sidebar": "#17223a",
+    "--card": "#263557",
+    "--border": "#3d5382",
     "--foreground": "#f4faff",
-    "--muted-foreground": "#93b3db",
-    "--primary": "#00c8ff",
-    "--primary-foreground": "#021824",
-    "--secondary": "#1d315c",
-    "--link": "#ff4ca2",
+    "--muted-foreground": "#adc4e8",
+    "--primary": "#38bdf8",
+    "--primary-foreground": "#041c2c",
+    "--secondary": "#30436d",
+    "--link": "#ff7ab8",
+    "--input-bg": "#f0f9ff",
+    "--input-fg": "#0c2340",
+    "--input-placeholder": "#4a6484",
+    "--input-border": "#bae6fd",
   },
 };
 
@@ -285,6 +301,18 @@ const THEME_LABELS: Record<string, string> = {
 
 const LIGHT_THEMES = new Set(["outlook-blue", "azul-ejecutivo", "chicle-pop", "cotton-candy"]);
 const isLightTheme = (theme: string): boolean => LIGHT_THEMES.has(theme);
+const OPTIONAL_INPUT_VARS = ["--input-bg", "--input-fg", "--input-placeholder", "--input-border"];
+const applyThemeVarsToRoot = (safeTheme: string) => {
+  const rootStyle = document.documentElement.style;
+  OPTIONAL_INPUT_VARS.forEach((k) => rootStyle.removeProperty(k));
+  const vars = COLOR_THEMES[safeTheme];
+  if (vars) {
+    Object.entries(vars).forEach(([k, v]) => rootStyle.setProperty(k, v));
+  }
+  const isLight = isLightTheme(safeTheme);
+  rootStyle.colorScheme = isLight ? "light" : "dark";
+  document.documentElement.classList.toggle("dark", !isLight);
+};
 
 const DEMO_EMAILS: EmailRecord[] = [
   {
@@ -1021,13 +1049,7 @@ export default function App() {
 
   useEffect(() => {
     const safeTheme = COLOR_THEMES[activeTheme] ? activeTheme : "gmail-dark";
-    const vars = COLOR_THEMES[safeTheme];
-    if (vars) {
-      Object.entries(vars).forEach(([k, v]) => document.documentElement.style.setProperty(k, v));
-    }
-    const isLight = isLightTheme(safeTheme);
-    document.documentElement.style.colorScheme = isLight ? "light" : "dark";
-    document.documentElement.classList.toggle("dark", !isLight);
+    applyThemeVarsToRoot(safeTheme);
     localStorage.setItem("pm_theme", safeTheme);
   }, [activeTheme]);
 
@@ -3352,14 +3374,7 @@ export default function App() {
   function applyTheme(key: string) {
     const safeKey = COLOR_THEMES[key] ? key : "gmail-dark";
     setActiveTheme(safeKey);
-    const vars = COLOR_THEMES[safeKey];
-    if (!vars) return;
-    Object.entries(vars).forEach(([k, v]) => {
-      document.documentElement.style.setProperty(k, v);
-    });
-    const isLight = isLightTheme(safeKey);
-    document.documentElement.style.colorScheme = isLight ? "light" : "dark";
-    document.documentElement.classList.toggle("dark", !isLight);
+    applyThemeVarsToRoot(safeKey);
   }
 
   const companyName = useMemo(() => {
@@ -5284,7 +5299,7 @@ export default function App() {
       })()}
 
       {/* HEADER */}
-      <header className="relative px-3 py-2 flex items-center justify-between gap-3 shrink-0">
+      <header className="relative z-[45] px-3 py-2 flex items-center justify-between gap-3 shrink-0">
         {headerFlowEnabled && (
           <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
             <HeaderSyncFlowCanvas
@@ -5368,8 +5383,8 @@ export default function App() {
 
         {/* Search Bar */}
         <div ref={searchContainerRef} className="flex-1 min-w-[180px] max-w-2xl relative z-[1]">
-          <div className={`flex items-center bg-[var(--card)] border rounded-full px-3 py-1.5 2xl:px-3.5 2xl:py-2 transition ${showAdvSearch || hasActiveAdvFilters ? "border-[var(--primary)] ring-1 ring-[var(--primary)]/30" : "border-[var(--border)]"}`}>
-            <span className={`text-[var(--muted-foreground)] mr-2 text-sm inline-block transition-transform ${searchTypingAnim ? "anim-mag-pulse text-[var(--primary)]" : ""}`}>🔍</span>
+          <div className={`flex items-center bg-[var(--input-bg,var(--card))] border rounded-full px-3 py-1.5 2xl:px-3.5 2xl:py-2 transition ${showAdvSearch || hasActiveAdvFilters ? "border-[var(--primary)] ring-1 ring-[var(--primary)]/30" : "border-[var(--input-border,var(--border))]"}`}>
+            <span className={`text-[var(--input-placeholder,var(--muted-foreground))] mr-2 text-sm inline-block transition-transform ${searchTypingAnim ? "anim-mag-pulse text-[var(--primary)]" : ""}`}>🔍</span>
             <input
               type="text"
               value={searchQuery}
@@ -5388,15 +5403,15 @@ export default function App() {
                 if (e.key === "Enter") setShowAdvSearch(false);
               }}
               placeholder="Buscar correo"
-              className="min-w-0 flex-1 bg-transparent text-sm focus:outline-none"
+              className="min-w-0 flex-1 bg-transparent text-sm text-[var(--input-fg,var(--foreground))] placeholder:text-[var(--input-placeholder,var(--muted-foreground))] focus:outline-none"
             />
             {(searchQuery || hasActiveAdvFilters) && (
               <button
                 onClick={clearAdvSearch}
                 className={`text-xs transition mr-1 cursor-pointer ${
                   hasActiveAdvFilters
-                    ? "w-6 h-6 rounded-full bg-red-500/20 hover:bg-red-500/35 text-red-400 border border-red-500/50 flex items-center justify-center font-bold shadow-sm"
-                    : "px-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                    ? "w-6 h-6 rounded-full bg-red-500/20 hover:bg-red-500/35 text-red-600 dark:text-red-400 border border-red-500/50 flex items-center justify-center font-bold shadow-sm"
+                    : "px-1.5 text-[var(--input-placeholder,var(--muted-foreground))] hover:text-[var(--input-fg,var(--foreground))]"
                 }`}
                 title="Limpiar búsqueda y filtros"
               >
@@ -5407,7 +5422,7 @@ export default function App() {
               className={`flex items-center gap-1 text-[11px] px-2 py-0.5 mr-1 rounded-full border cursor-pointer select-none whitespace-nowrap transition ${
                 searchInAttachments
                   ? "border-[var(--primary)] bg-[var(--primary)]/15 text-[var(--primary)] font-semibold"
-                  : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  : "border-[var(--input-border,var(--border))] text-[var(--input-placeholder,var(--muted-foreground))] hover:text-[var(--input-fg,var(--foreground))]"
               }`}
               title="Buscar también dentro de adjuntos descargados (PDF, Word, Excel, texto)"
             >
@@ -5427,7 +5442,11 @@ export default function App() {
               onClick={handleSearchServer}
               className={`flex items-center gap-1 text-[11px] px-2 py-0.5 mr-1 rounded-full border whitespace-nowrap transition cursor-pointer ${
                 searchingServer
-                  ? "border-emerald-400 bg-emerald-500/20 text-emerald-400 font-semibold animate-pulse"
+                  ? COLOR_THEMES[activeTheme]?.["--input-bg"]
+                    ? "border-emerald-600 bg-emerald-500/20 text-emerald-800 font-semibold animate-pulse"
+                    : "border-emerald-400 bg-emerald-500/20 text-emerald-400 font-semibold animate-pulse"
+                  : COLOR_THEMES[activeTheme]?.["--input-bg"]
+                  ? "border-emerald-600/45 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 font-semibold"
                   : "border-emerald-500/45 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-500 dark:text-emerald-400 font-semibold"
               }`}
               title="Busca en correos viejos (todos los años) directo en Gmail, incluyendo contenido de Excel, PDF y Word"
@@ -5985,11 +6004,11 @@ export default function App() {
                 className={`py-1.5 px-2 rounded-lg font-semibold transition cursor-pointer flex items-center justify-center ${
                   appTab === "mail"
                     ? activeTheme === "verde-bosque"
-                      ? "bg-[#10282e] text-[#22d3ee] border border-[#22d3ee]/45 shadow"
+                      ? "bg-[#23464f] text-[#5eead4] border border-[#5eead4]/45 shadow"
                       : activeTheme === "agro-green"
-                      ? "bg-gradient-to-r from-[#22d3ee]/20 to-[#e879f9]/20 text-[#ecfeff] border border-[#22d3ee]/50 shadow"
+                      ? "bg-gradient-to-r from-[#67e8f9]/22 to-[#c084fc]/22 text-[#f0f4ff] border border-[#67e8f9]/55 shadow"
                       : activeTheme === "azul-marino-pro"
-                      ? "bg-gradient-to-r from-[#f43f5e]/20 to-[#38bdf8]/15 text-[#fff1f2] border border-[#f43f5e]/55 shadow"
+                      ? "bg-gradient-to-r from-[#d13657]/25 to-[#7dd3fc]/18 text-[#fcf3f7] border border-[#d13657]/55 shadow"
                       : "bg-[var(--primary)] text-[var(--primary-foreground)] shadow"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 }`}
@@ -6003,11 +6022,11 @@ export default function App() {
                 className={`py-1.5 px-2 rounded-lg font-semibold transition flex items-center justify-center gap-1 cursor-pointer relative ${
                   appTab === "chat"
                     ? activeTheme === "verde-bosque"
-                      ? "bg-[#0d2d2a] text-[#34d399] border border-[#34d399]/45 shadow"
+                      ? "bg-[#1b3d3a] text-[#5eead4] border border-[#5eead4]/45 shadow"
                       : activeTheme === "agro-green"
-                      ? "bg-gradient-to-r from-[#e879f9]/20 to-[#22d3ee]/20 text-[#fdf4ff] border border-[#e879f9]/50 shadow"
+                      ? "bg-gradient-to-r from-[#c084fc]/24 to-[#67e8f9]/22 text-[#f0f4ff] border border-[#c084fc]/55 shadow"
                       : activeTheme === "azul-marino-pro"
-                      ? "bg-gradient-to-r from-[#38bdf8]/20 to-[#f43f5e]/15 text-[#f0f9ff] border border-[#38bdf8]/50 shadow"
+                      ? "bg-gradient-to-r from-[#7dd3fc]/22 to-[#d13657]/18 text-[#fcf3f7] border border-[#7dd3fc]/55 shadow"
                       : "bg-emerald-600 text-white shadow"
                     : chatUnreadCount > 0
                     ? "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/50 animate-pulse"
@@ -6032,11 +6051,11 @@ export default function App() {
                 title="Redactar nuevo correo"
                 className={`group flex-1 inline-flex items-center justify-center gap-2 ${sidebarCollapsed ? "px-2 py-2.5" : "px-4 py-2.5"} rounded-2xl font-semibold text-sm shadow-md cursor-pointer hover:brightness-110 active:scale-[0.98] transition ${
                   activeTheme === "verde-bosque"
-                    ? "bg-gradient-to-r from-[#0d2d2a] to-[#0e2a38] text-[#dcfff6] border border-[#22d3ee]/50"
+                    ? "bg-gradient-to-r from-[#1e4047] to-[#23464f] text-[#e8fffb] border border-[#5eead4]/50"
                     : activeTheme === "agro-green"
-                    ? "bg-gradient-to-r from-[#22d3ee]/20 to-[#e879f9]/25 text-[#ecfeff] border border-[#22d3ee]/55"
+                    ? "bg-gradient-to-r from-[#67e8f9]/22 to-[#c084fc]/26 text-[#f0f4ff] border border-[#67e8f9]/55"
                     : activeTheme === "azul-marino-pro"
-                    ? "bg-gradient-to-r from-[#f43f5e]/22 to-[#38bdf8]/15 text-[#fff1f2] border border-[#f43f5e]/55"
+                    ? "bg-gradient-to-r from-[#d13657]/28 to-[#7dd3fc]/18 text-[#fcf3f7] border border-[#d13657]/55"
                     : "bg-[var(--primary)] text-[var(--primary-foreground)]"
                 }`}
               >
@@ -6154,16 +6173,16 @@ export default function App() {
                       ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 font-semibold border border-amber-500/35"
                       : activeTheme === "verde-bosque"
                       ? sidebarCollapsed
-                        ? "bg-[#10282e]/90 text-white font-semibold border border-[#22d3ee]/50"
-                        : "bg-[#10282e]/85 text-white font-semibold border-l-2 border-[#22d3ee]"
+                        ? "bg-[#23464f]/95 text-white font-semibold border border-[#5eead4]/50"
+                        : "bg-[#23464f]/90 text-white font-semibold border-l-2 border-[#5eead4]"
                       : activeTheme === "agro-green"
                       ? sidebarCollapsed
-                        ? "bg-[#18213d]/90 text-white font-semibold border border-[#e879f9]/55"
-                        : "bg-[#18213d]/90 text-white font-semibold border-l-2 border-[#e879f9]"
+                        ? "bg-[#2d3b63]/95 text-white font-semibold border border-[#c084fc]/55"
+                        : "bg-[#2d3b63]/95 text-white font-semibold border-l-2 border-[#c084fc]"
                       : activeTheme === "azul-marino-pro"
                       ? sidebarCollapsed
-                        ? "bg-[#24141f]/90 text-white font-semibold border border-[#f43f5e]/55"
-                        : "bg-[#24141f]/90 text-white font-semibold border-l-2 border-[#f43f5e]"
+                        ? "bg-[#3b283f]/95 text-white font-semibold border border-[#d13657]/55"
+                        : "bg-[#3b283f]/95 text-white font-semibold border-l-2 border-[#d13657]"
                       : "bg-[var(--primary)]/20 font-semibold"
                     : isSpamFlare
                     ? "bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/30 font-semibold"
@@ -8798,8 +8817,7 @@ export default function App() {
               <button onClick={(e) => { e.stopPropagation(); setComposeOpen(false); }} className="px-1.5 py-0.5 rounded hover:bg-red-500/20" title="Cerrar">✕</button>
             </div>
           </div>
-          {!composeMin && (
-            <div className="flex-1 flex flex-col min-h-0">
+          <div className={`flex-1 flex flex-col min-h-0 ${composeMin ? "hidden" : ""}`}>
               <div className="px-4 divide-y divide-[var(--border)] text-xs shrink-0 border-b border-[var(--border)]">
                 {(config.extra_smtp_accounts || []).length > 0 ? (
                   <div className="py-1.5 flex items-center gap-2 text-[var(--muted-foreground)]">
@@ -8807,7 +8825,8 @@ export default function App() {
                     <select
                       value={composeSmtpAccountId}
                       onChange={(e) => setComposeSmtpAccountId(e.target.value)}
-                      className="flex-1 bg-[var(--background)] border border-[var(--border)] rounded px-2 py-0.5 text-xs text-[var(--foreground)] focus:outline-none"
+                      style={{ colorScheme: COLOR_THEMES[activeTheme]?.["--input-bg"] ? "light" : undefined }}
+                      className="flex-1 bg-[var(--input-bg,var(--background))] border border-[var(--input-border,var(--border))] rounded-md px-2 py-1 text-xs text-[var(--input-fg,var(--foreground))] focus:outline-none"
                     >
                       <option value="">
                         {config.smtp_email} (Principal • {config.smtp_port})
@@ -8855,7 +8874,11 @@ export default function App() {
                       if (e.key === "Escape") setActiveRecipientField(null);
                     }}
                     placeholder="Escribí nombre o correo..."
-                    className="flex-1 bg-transparent focus:outline-none text-sm min-w-0"
+                    className={`flex-1 focus:outline-none text-sm min-w-0 text-[var(--input-fg,var(--foreground))] placeholder:text-[var(--input-placeholder,var(--muted-foreground))] ${
+                      COLOR_THEMES[activeTheme]?.["--input-bg"]
+                        ? "bg-[var(--input-bg)] border border-[var(--input-border)] rounded-md px-2.5 py-1 my-0.5"
+                        : "bg-transparent"
+                    }`}
                   />
                   {composeTo
                     .split(/[;,\s]+/)
@@ -8896,7 +8919,7 @@ export default function App() {
                   <button type="button" onClick={() => setShowCc(!showCc)} className="shrink-0 hover:text-[var(--foreground)]">CC</button>
                   <button type="button" onClick={() => setShowBcc(!showBcc)} className="shrink-0 hover:text-[var(--foreground)]">CCO</button>
                   {activeRecipientField === "to" && getContactSuggestions(composeTo).length > 0 && (
-                    <div className="absolute left-0 right-0 top-9 z-[70] bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-1 max-h-48 overflow-y-auto">
+                    <div className="absolute left-0 right-0 top-full mt-1 z-[70] bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-1 max-h-48 overflow-y-auto">
                       {getContactSuggestions(composeTo).map((c, idx) => (
                         <button
                           key={c.email}
@@ -8947,10 +8970,14 @@ export default function App() {
                         if (e.key === "Escape") setActiveRecipientField(null);
                       }}
                       placeholder="CC"
-                      className="w-full py-1.5 bg-transparent focus:outline-none"
+                      className={`w-full focus:outline-none text-[var(--input-fg,var(--foreground))] placeholder:text-[var(--input-placeholder,var(--muted-foreground))] ${
+                        COLOR_THEMES[activeTheme]?.["--input-bg"]
+                          ? "bg-[var(--input-bg)] border border-[var(--input-border)] rounded-md px-2.5 py-1 my-1"
+                          : "py-1.5 bg-transparent"
+                      }`}
                     />
                     {activeRecipientField === "cc" && getContactSuggestions(composeCc).length > 0 && (
-                      <div className="absolute left-0 right-0 top-8 z-[70] bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-1 max-h-48 overflow-y-auto">
+                      <div className="absolute left-0 right-0 top-full mt-1 z-[70] bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-1 max-h-48 overflow-y-auto">
                         {getContactSuggestions(composeCc).map((c, idx) => (
                           <button
                             key={c.email}
@@ -9002,10 +9029,14 @@ export default function App() {
                         if (e.key === "Escape") setActiveRecipientField(null);
                       }}
                       placeholder="CCO"
-                      className="w-full py-1.5 bg-transparent focus:outline-none"
+                      className={`w-full focus:outline-none text-[var(--input-fg,var(--foreground))] placeholder:text-[var(--input-placeholder,var(--muted-foreground))] ${
+                        COLOR_THEMES[activeTheme]?.["--input-bg"]
+                          ? "bg-[var(--input-bg)] border border-[var(--input-border)] rounded-md px-2.5 py-1 my-1"
+                          : "py-1.5 bg-transparent"
+                      }`}
                     />
                     {activeRecipientField === "bcc" && getContactSuggestions(composeBcc).length > 0 && (
-                      <div className="absolute left-0 right-0 top-8 z-[70] bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-1 max-h-48 overflow-y-auto">
+                      <div className="absolute left-0 right-0 top-full mt-1 z-[70] bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-1 max-h-48 overflow-y-auto">
                         {getContactSuggestions(composeBcc).map((c, idx) => (
                           <button
                             key={c.email}
@@ -9025,7 +9056,7 @@ export default function App() {
                   </div>
                 )}
                 <div className="flex items-center min-h-[36px]">
-                  <input value={composeSubject} onChange={(e) => setComposeSubject(e.target.value)} placeholder="Asunto" className="w-full py-1.5 bg-transparent focus:outline-none text-sm" />
+                  <input value={composeSubject} onChange={(e) => setComposeSubject(e.target.value)} placeholder="Asunto" className={`w-full focus:outline-none text-sm text-[var(--input-fg,var(--foreground))] placeholder:text-[var(--input-placeholder,var(--muted-foreground))] ${COLOR_THEMES[activeTheme]?.["--input-bg"] ? "bg-[var(--input-bg)] border border-[var(--input-border)] rounded-md px-2.5 py-1 my-1" : "py-1.5 bg-transparent"}`} />
                 </div>
               </div>
               {/* Gmail-style Rich Text Formatting Toolbar */}
@@ -9445,7 +9476,6 @@ export default function App() {
                 </div>
               )}
             </div>
-          )}
         </div>
       )}
 

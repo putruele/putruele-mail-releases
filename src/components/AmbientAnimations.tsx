@@ -143,15 +143,15 @@ const THEME_DOTS: Record<string, { light: boolean; dots: string[] }> = {
   "gmail-dark": { light: false, dots: ["#a855f7", "#22c55e", "#38bdf8", "#c084fc"] },
   "outlook-blue": { light: true, dots: ["#0f6cbd", "#7e22ce", "#16a34a", "#0284c7"] },
   "azul-ejecutivo": { light: true, dots: ["#1e3a5f", "#475569", "#1e4b85", "#64748b"] },
-  "verde-bosque": { light: false, dots: ["#0891b2", "#22c55e", "#34d399", "#22d3ee"] },
-  "agro-green": { light: false, dots: ["#f59e0b", "#22d3ee", "#fbbf24", "#38bdf8"] },
-  "azul-marino-pro": { light: false, dots: ["#ec4899", "#22d3ee", "#a855f7", "#f472b6"] },
+  "verde-bosque": { light: false, dots: ["#0ea5b8", "#5eead4", "#34d399", "#99f6e4"] },
+  "agro-green": { light: false, dots: ["#9333ea", "#67e8f9", "#c084fc", "#a5b4fc"] },
+  "azul-marino-pro": { light: false, dots: ["#d13657", "#7dd3fc", "#f472b6", "#f2b8c6"] },
   "slate-pro": { light: false, dots: ["#94a3b8", "#60a5fa", "#a855f7", "#38bdf8"] },
   "warm-sand": { light: false, dots: ["#7aa2f7", "#9ece6a", "#bb9af7", "#7dcfff"] },
   "grafito-ambar": { light: false, dots: ["#f59e0b", "#fbbf24", "#fb923c", "#fde68a"] },
   "chicle-pop": { light: true, dots: ["#d6156f", "#0066db", "#ff7315", "#00c2ff"] },
   "cotton-candy": { light: true, dots: ["#d81b78", "#0088ff", "#ff6fb5", "#38bdf8"] },
-  "blue-pop": { light: false, dots: ["#00c8ff", "#ff3b9a", "#ff851b", "#60a5fa"] },
+  "blue-pop": { light: false, dots: ["#38bdf8", "#ff7ab8", "#7dd3fc", "#bae6fd"] },
 };
 
 export const HeaderSyncFlowCanvas: React.FC<HeaderSyncFlowProps> = ({
