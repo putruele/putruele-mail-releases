@@ -104,7 +104,7 @@ import { CasioCalculator } from "./components/CasioCalculator";
 import { SplashConstellationCanvas, HeaderSyncFlowCanvas } from "./components/AmbientAnimations";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.65";
+const APP_VERSION = "0.1.66";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -147,20 +147,16 @@ const COLOR_THEMES: Record<string, Record<string, string>> = {
     "--link": "#0f6cbd",
   },
   "azul-marino-pro": {
-    "--background": "#241926",
-    "--sidebar": "#1d1420",
-    "--card": "#2f2132",
-    "--border": "#4d3552",
-    "--foreground": "#fcf3f7",
-    "--muted-foreground": "#cab0c0",
-    "--primary": "#d13657",
-    "--primary-foreground": "#ffffff",
-    "--secondary": "#3b283f",
-    "--link": "#7dd3fc",
-    "--input-bg": "#fff5f7",
-    "--input-fg": "#2b121c",
-    "--input-placeholder": "#8a6271",
-    "--input-border": "#f2b8c6",
+    "--background": "#0c090e",
+    "--sidebar": "#110c14",
+    "--card": "#16101a",
+    "--border": "#331e2c",
+    "--foreground": "#f8eff4",
+    "--muted-foreground": "#9e8795",
+    "--primary": "#e11d48",
+    "--primary-foreground": "#fff1f2",
+    "--secondary": "#24141f",
+    "--link": "#38bdf8",
   },
   "azul-ejecutivo": {
     "--background": "#edf1f5",
@@ -203,20 +199,16 @@ const COLOR_THEMES: Record<string, Record<string, string>> = {
     "--link": "#fbbf24",
   },
   "agro-green": {
-    "--background": "#1c2540",
-    "--sidebar": "#172038",
-    "--card": "#243052",
-    "--border": "#3c4b75",
-    "--foreground": "#f0f4ff",
-    "--muted-foreground": "#b2c0e0",
-    "--primary": "#9333ea",
-    "--primary-foreground": "#ffffff",
-    "--secondary": "#2d3b63",
-    "--link": "#67e8f9",
-    "--input-bg": "#eef2ff",
-    "--input-fg": "#1e1b4b",
-    "--input-placeholder": "#63668a",
-    "--input-border": "#a5b4fc",
+    "--background": "#080c18",
+    "--sidebar": "#0c1122",
+    "--card": "#10172b",
+    "--border": "#222e4f",
+    "--foreground": "#eef4ff",
+    "--muted-foreground": "#8798bd",
+    "--primary": "#c026d3",
+    "--primary-foreground": "#fdf4ff",
+    "--secondary": "#18213d",
+    "--link": "#22d3ee",
   },
   "slate-pro": {
     "--background": "#18202c",
@@ -6006,9 +5998,9 @@ export default function App() {
                     ? activeTheme === "verde-bosque"
                       ? "bg-[#23464f] text-[#5eead4] border border-[#5eead4]/45 shadow"
                       : activeTheme === "agro-green"
-                      ? "bg-gradient-to-r from-[#67e8f9]/22 to-[#c084fc]/22 text-[#f0f4ff] border border-[#67e8f9]/55 shadow"
+                      ? "bg-gradient-to-r from-[#22d3ee]/20 to-[#e879f9]/20 text-[#ecfeff] border border-[#22d3ee]/50 shadow"
                       : activeTheme === "azul-marino-pro"
-                      ? "bg-gradient-to-r from-[#d13657]/25 to-[#7dd3fc]/18 text-[#fcf3f7] border border-[#d13657]/55 shadow"
+                      ? "bg-gradient-to-r from-[#f43f5e]/20 to-[#38bdf8]/15 text-[#fff1f2] border border-[#f43f5e]/55 shadow"
                       : "bg-[var(--primary)] text-[var(--primary-foreground)] shadow"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 }`}
@@ -6024,9 +6016,9 @@ export default function App() {
                     ? activeTheme === "verde-bosque"
                       ? "bg-[#1b3d3a] text-[#5eead4] border border-[#5eead4]/45 shadow"
                       : activeTheme === "agro-green"
-                      ? "bg-gradient-to-r from-[#c084fc]/24 to-[#67e8f9]/22 text-[#f0f4ff] border border-[#c084fc]/55 shadow"
+                      ? "bg-gradient-to-r from-[#e879f9]/20 to-[#22d3ee]/20 text-[#fdf4ff] border border-[#e879f9]/50 shadow"
                       : activeTheme === "azul-marino-pro"
-                      ? "bg-gradient-to-r from-[#7dd3fc]/22 to-[#d13657]/18 text-[#fcf3f7] border border-[#7dd3fc]/55 shadow"
+                      ? "bg-gradient-to-r from-[#38bdf8]/20 to-[#f43f5e]/15 text-[#f0f9ff] border border-[#38bdf8]/50 shadow"
                       : "bg-emerald-600 text-white shadow"
                     : chatUnreadCount > 0
                     ? "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/50 animate-pulse"
@@ -6053,9 +6045,9 @@ export default function App() {
                   activeTheme === "verde-bosque"
                     ? "bg-gradient-to-r from-[#1e4047] to-[#23464f] text-[#e8fffb] border border-[#5eead4]/50"
                     : activeTheme === "agro-green"
-                    ? "bg-gradient-to-r from-[#67e8f9]/22 to-[#c084fc]/26 text-[#f0f4ff] border border-[#67e8f9]/55"
+                    ? "bg-gradient-to-r from-[#22d3ee]/20 to-[#e879f9]/25 text-[#ecfeff] border border-[#22d3ee]/55"
                     : activeTheme === "azul-marino-pro"
-                    ? "bg-gradient-to-r from-[#d13657]/28 to-[#7dd3fc]/18 text-[#fcf3f7] border border-[#d13657]/55"
+                    ? "bg-gradient-to-r from-[#f43f5e]/22 to-[#38bdf8]/15 text-[#fff1f2] border border-[#f43f5e]/55"
                     : "bg-[var(--primary)] text-[var(--primary-foreground)]"
                 }`}
               >
@@ -6177,12 +6169,12 @@ export default function App() {
                         : "bg-[#23464f]/90 text-white font-semibold border-l-2 border-[#5eead4]"
                       : activeTheme === "agro-green"
                       ? sidebarCollapsed
-                        ? "bg-[#2d3b63]/95 text-white font-semibold border border-[#c084fc]/55"
-                        : "bg-[#2d3b63]/95 text-white font-semibold border-l-2 border-[#c084fc]"
+                        ? "bg-[#18213d]/90 text-white font-semibold border border-[#e879f9]/55"
+                        : "bg-[#18213d]/90 text-white font-semibold border-l-2 border-[#e879f9]"
                       : activeTheme === "azul-marino-pro"
                       ? sidebarCollapsed
-                        ? "bg-[#3b283f]/95 text-white font-semibold border border-[#d13657]/55"
-                        : "bg-[#3b283f]/95 text-white font-semibold border-l-2 border-[#d13657]"
+                        ? "bg-[#24141f]/90 text-white font-semibold border border-[#f43f5e]/55"
+                        : "bg-[#24141f]/90 text-white font-semibold border-l-2 border-[#f43f5e]"
                       : "bg-[var(--primary)]/20 font-semibold"
                     : isSpamFlare
                     ? "bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/30 font-semibold"
