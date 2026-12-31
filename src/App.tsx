@@ -104,7 +104,7 @@ import { CasioCalculator } from "./components/CasioCalculator";
 import { SplashConstellationCanvas, HeaderSyncFlowCanvas } from "./components/AmbientAnimations";
 import { EMOJI_CATEGORIES } from "./data/emojis";
 
-const APP_VERSION = "0.1.66";
+const APP_VERSION = "0.1.67";
 
 function formatLocalDateTime(ts: number, fallback: string, full = false): string {
   if (!ts || ts <= 0) return fallback;
@@ -171,20 +171,16 @@ const COLOR_THEMES: Record<string, Record<string, string>> = {
     "--link": "#1e4b85",
   },
   "verde-bosque": {
-    "--background": "#142a30",
-    "--sidebar": "#0f2227",
-    "--card": "#1b363d",
-    "--border": "#2f5761",
-    "--foreground": "#e8fffb",
-    "--muted-foreground": "#9cc9c7",
-    "--primary": "#0ea5b8",
-    "--primary-foreground": "#031f24",
-    "--secondary": "#23464f",
-    "--link": "#5eead4",
-    "--input-bg": "#f0fdfa",
-    "--input-fg": "#0f2926",
-    "--input-placeholder": "#547873",
-    "--input-border": "#99f6e4",
+    "--background": "#080a08",
+    "--sidebar": "#0c0f0c",
+    "--card": "#111511",
+    "--border": "#1f4f28",
+    "--foreground": "#e8f5e9",
+    "--muted-foreground": "#78a880",
+    "--primary": "#22c55e",
+    "--primary-foreground": "#031a0a",
+    "--secondary": "#152918",
+    "--link": "#4ade80",
   },
   "grafito-ambar": {
     "--background": "#111113",
@@ -5996,7 +5992,7 @@ export default function App() {
                 className={`py-1.5 px-2 rounded-lg font-semibold transition cursor-pointer flex items-center justify-center ${
                   appTab === "mail"
                     ? activeTheme === "verde-bosque"
-                      ? "bg-[#23464f] text-[#5eead4] border border-[#5eead4]/45 shadow"
+                      ? "bg-[#152918] text-[#4ade80] border border-[#22c55e]/55 shadow"
                       : activeTheme === "agro-green"
                       ? "bg-gradient-to-r from-[#22d3ee]/20 to-[#e879f9]/20 text-[#ecfeff] border border-[#22d3ee]/50 shadow"
                       : activeTheme === "azul-marino-pro"
@@ -6014,7 +6010,7 @@ export default function App() {
                 className={`py-1.5 px-2 rounded-lg font-semibold transition flex items-center justify-center gap-1 cursor-pointer relative ${
                   appTab === "chat"
                     ? activeTheme === "verde-bosque"
-                      ? "bg-[#1b3d3a] text-[#5eead4] border border-[#5eead4]/45 shadow"
+                      ? "bg-[#152918] text-[#4ade80] border border-[#22c55e]/55 shadow"
                       : activeTheme === "agro-green"
                       ? "bg-gradient-to-r from-[#e879f9]/20 to-[#22d3ee]/20 text-[#fdf4ff] border border-[#e879f9]/50 shadow"
                       : activeTheme === "azul-marino-pro"
@@ -6043,7 +6039,7 @@ export default function App() {
                 title="Redactar nuevo correo"
                 className={`group flex-1 inline-flex items-center justify-center gap-2 ${sidebarCollapsed ? "px-2 py-2.5" : "px-4 py-2.5"} rounded-2xl font-semibold text-sm shadow-md cursor-pointer hover:brightness-110 active:scale-[0.98] transition ${
                   activeTheme === "verde-bosque"
-                    ? "bg-gradient-to-r from-[#1e4047] to-[#23464f] text-[#e8fffb] border border-[#5eead4]/50"
+                    ? "bg-[#152918] text-[#4ade80] border border-[#22c55e]/65"
                     : activeTheme === "agro-green"
                     ? "bg-gradient-to-r from-[#22d3ee]/20 to-[#e879f9]/25 text-[#ecfeff] border border-[#22d3ee]/55"
                     : activeTheme === "azul-marino-pro"
@@ -6165,8 +6161,8 @@ export default function App() {
                       ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 font-semibold border border-amber-500/35"
                       : activeTheme === "verde-bosque"
                       ? sidebarCollapsed
-                        ? "bg-[#23464f]/95 text-white font-semibold border border-[#5eead4]/50"
-                        : "bg-[#23464f]/90 text-white font-semibold border-l-2 border-[#5eead4]"
+                        ? "bg-[#152918] text-[#e8f5e9] font-semibold border border-[#22c55e]/55"
+                        : "bg-[#152918] text-[#e8f5e9] font-semibold border-l-2 border-[#4ade80]"
                       : activeTheme === "agro-green"
                       ? sidebarCollapsed
                         ? "bg-[#18213d]/90 text-white font-semibold border border-[#e879f9]/55"

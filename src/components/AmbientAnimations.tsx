@@ -143,7 +143,7 @@ const THEME_DOTS: Record<string, { light: boolean; dots: string[] }> = {
   "gmail-dark": { light: false, dots: ["#a855f7", "#22c55e", "#38bdf8", "#c084fc"] },
   "outlook-blue": { light: true, dots: ["#0f6cbd", "#7e22ce", "#16a34a", "#0284c7"] },
   "azul-ejecutivo": { light: true, dots: ["#1e3a5f", "#475569", "#1e4b85", "#64748b"] },
-  "verde-bosque": { light: false, dots: ["#0ea5b8", "#5eead4", "#34d399", "#99f6e4"] },
+  "verde-bosque": { light: false, dots: ["#22c55e", "#4ade80", "#16a34a", "#86efac"] },
   "agro-green": { light: false, dots: ["#f59e0b", "#22d3ee", "#fbbf24", "#38bdf8"] },
   "azul-marino-pro": { light: false, dots: ["#ec4899", "#22d3ee", "#a855f7", "#f472b6"] },
   "slate-pro": { light: false, dots: ["#94a3b8", "#60a5fa", "#a855f7", "#38bdf8"] },
